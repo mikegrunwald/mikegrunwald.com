@@ -21,21 +21,21 @@ media:
 description: >-
   ### TL;DR
 
-  I was a core member of the Dreamwave team for over two years, focused on frontend development and scaling the architecture of the virtual events platform. I led the development of a scalable, token-based white-labeling system and partnered closely with design to implement a workflow that kept design tokens in sync between Figma and production code. During my time on the team, I built a large set of reusable components and helped deliver six major conferences for HubSpot, including their flagship INBOUND event and multiple regional Grow conferences across EMEA and ANZ.
+  I was a core frontend engineer on Dreamwave, Active Theory's virtual events platform, for over two years. I led the development of its token-based white-labeling system, partnered with design on a workflow that kept design tokens in sync between Figma and production code, and built much of the reusable component library. That work powered six HubSpot conferences, including their flagship INBOUND event and regional Grow conferences across EMEA and ANZ.
 
   ### Impact
 
-  I accelerated development velocity and improved UI consistency across conference implementations by leading targeted frontend refactors. I introduced a Style Dictionary–driven design token system using CSS custom properties, reducing rebranding work from hours to minutes.
+  **Rebrands in minutes, not hours.** I introduced a Style Dictionary–driven design token system built on CSS custom properties. Reskinning the platform for a new conference became a token change instead of a CSS rewrite.
 
-  I also consolidated fragmented frontend logic into a unified, composable architecture that supported multiple data types without sacrificing performance. These architectural improvements enabled the platform to scale reliably, powering global digital events with more than 75, 000 attendees.
+  **One architecture instead of per-event forks.** I consolidated fragmented frontend logic into a composable architecture that supported multiple data types without sacrificing performance, which sped up every subsequent event build and kept the UI consistent across them.
+
+  The platform scaled INBOUND from an 11,000-person in-person event to a global digital one with more than 75,000 attendees.
 
   ### Description
 
-  Dreamwave was engineered to solve the "disconnection" of early virtual events by replacing basic video players with a "fully branded web application" designed to feel intentional and cohesive. For HubSpot, this platform functioned as a "virtual campus, " scaling the flagship INBOUND experience from a local 11, 000-person event to a global digital ecosystem hosting more than 75, 000 attendees. The product allowed users to move seamlessly between live sessions, metaverse-style networking rooms, and interactive sponsor environments.
+  Dreamwave replaced the video-player-on-a-page model of early virtual events with a fully branded web application. For HubSpot's content-heavy conferences it worked like a virtual campus: attendees moved between live sessions, networking rooms, and sponsor spaces without leaving the app. Session recordings were uploaded to the cloud automatically and surfaced in the UI via Airtable metadata, so replays were available almost immediately.
 
-  Specifically for HubSpot's content-heavy conferences, we utilized an On-Demand session architecture where recordings were automatically uploaded to the cloud and surfaced in the UI via Airtable metadata for near-instant replays. I spearheaded the development of the platform's most dynamic 2D interactions, building a draggable grid component that served as the primary model for attendee networking and digital "Gift Bags". To ensure the system remained "customizable without complexity, " I refactored the navigation logic to handle thousands of entries without lag, making the search experience feel "extremely fast". This unified digital ecosystem ultimately empowered HubSpot to deliver a "consumer-grade" learning and buying experience across its flagship and regional Grow conferences.
-
-  Using Dreamwave to host these conferences was like moving from a simple television broadcast to building a fully interactive theme park; instead of just watching a screen, attendees could explore different lands, interact with each other, and access any attraction at their own pace.
+  My focus was the interactive layer. I built the draggable grid component that became the foundation for attendee networking and digital gift bags. I also refactored the navigation and search logic to stay instant across thousands of entries, so each event could add more content without the interface getting harder to use.
 techList:
   - Hydra.js
   - Dreamwave
@@ -50,7 +50,7 @@ techList:
 awards:
   - link:
       label: FWA
-      url: http://localhost:5173/admin/index.html#/collections/work/new
+      url: https://thefwa.com/cases/inbound-2020
     logo: <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 512
       256">  <path fill="currentColor"    d="M436.438 74.724c1.919 0 3.724.487
       5.3 1.341a11.1 11.1 0 0 1 5.82 9.769v31.562h30.578c6.141 0 11.12 4.974
