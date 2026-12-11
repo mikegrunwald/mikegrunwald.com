@@ -76,32 +76,46 @@
 	async function runParitySplat() {
 		if (!logoScene || !scene) return;
 		parity = { running: true };
-		const { u, v } = await paritySplatUv();
-		const box = logoHost.getBoundingClientRect();
-		const centerPx = [box.left + u * box.width, box.top + v * box.height];
-		// Same mapping the scene uses: viewport CSS px / input canvas size.
-		const size = engine.input.getSize();
-		const opts = { centerPx, radiusPx: PARITY_RADIUS_PX };
-		const baseline = await logoScene.measureDisplacementPx(opts);
-		scene.sim.splat(centerPx[0] / size.width, centerPx[1] / size.height, 600, 0, {
-			r: 0,
-			g: 0,
-			b: 0
-		});
-		const samples = [];
-		const t0 = performance.now();
-		while (performance.now() - t0 < 4000) {
-			await new Promise((r) => setTimeout(r, 50));
-			samples.push({ t: performance.now() - t0, d: await logoScene.measureDisplacementPx(opts) });
+		try {
+			const { u, v } = await paritySplatUv();
+			const box = logoHost.getBoundingClientRect();
+			const centerPx = [box.left + u * box.width, box.top + v * box.height];
+			// Same mapping the scene uses: viewport CSS px / input canvas size.
+			const size = engine.input.getSize();
+			const opts = { centerPx, radiusPx: PARITY_RADIUS_PX };
+			// null before the first hero frame, or when no grain is inside the radius.
+			const baseline = await logoScene.measureDisplacementPx(opts);
+			if (baseline === null) {
+				parity = { error: 'no baseline: hero not rendered yet or no grains in radius' };
+				return;
+			}
+			scene.sim.splat(centerPx[0] / size.width, centerPx[1] / size.height, 600, 0, {
+				r: 0,
+				g: 0,
+				b: 0
+			});
+			const samples = [];
+			const t0 = performance.now();
+			while (performance.now() - t0 < 4000) {
+				await new Promise((r) => setTimeout(r, 50));
+				const d = await logoScene.measureDisplacementPx(opts);
+				if (d !== null) samples.push({ t: performance.now() - t0, d });
+			}
+			if (!samples.length) {
+				parity = { error: 'no samples: no grains in radius after the splat' };
+				return;
+			}
+			const peak = samples.reduce((a, s) => (s.d > a.d ? s : a), samples[0]);
+			const settled = samples.find((s) => s.t > peak.t && s.d < baseline + 1);
+			parity = {
+				baseline: +baseline.toFixed(2),
+				peakPx: +peak.d.toFixed(2),
+				settleMs: settled ? Math.round(settled.t) : null,
+				centerPx: centerPx.map(Math.round)
+			};
+		} finally {
+			if (parity?.running) parity = { error: 'parity run failed (see console)' };
 		}
-		const peak = samples.reduce((a, s) => (s.d > a.d ? s : a), samples[0]);
-		const settled = samples.find((s) => s.t > peak.t && s.d < baseline + 1);
-		parity = {
-			baseline: +baseline.toFixed(2),
-			peakPx: +peak.d.toFixed(2),
-			settleMs: settled ? Math.round(settled.t) : null,
-			centerPx: centerPx.map(Math.round)
-		};
 	}
 
 	function forceProgress(p) {
