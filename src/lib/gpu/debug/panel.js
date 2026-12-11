@@ -205,7 +205,6 @@ export async function maybeCreatePanel({
 	let archiveWatchRafId = null;
 
 	if (getLogoScene) {
-		const particles = pane.addFolder({ title: 'Particles', expanded: false });
 		// The scene may not exist yet (not-yet-created on `/`, or non-home route)
 		// — bind through a cache-backed proxy that reads/writes the live scene's
 		// params when present and retains the last real values when it is absent
@@ -217,35 +216,56 @@ export async function maybeCreatePanel({
 		// requires buffer rebuilds; changing it stays a code-level decision.
 		// `color` needs a right-typed fallback so Tweakpane infers a color control
 		// before the scene exists (a scalar 0 would build the wrong control).
-		const proxy = createLiveProxy(getLogoScene, { color: { r: 1, g: 1, b: 1 } });
-		// Safety-valve (2026-07-17): count is resolved once at scene creation
-		// (conservative default, or the `?pcount=N` URL override — see
-		// LogoParticlesScene.js) and rebuilding the particle buffers live isn't
-		// wired up, so this is display-only — readonly, not a live binding like
-		// the params below it.
-		particles.addBinding(proxy, 'count', { readonly: true });
-		particles.addBinding(proxy, 'size', { min: 0.001, max: 0.02 });
-		particles.addBinding(proxy, 'opacity', { min: 0, max: 1 });
-		// Flat particle tint, {r,g,b} floats 0..1 — same shape/convention as the
-		// fluid's PRIMARY_RGB binding above. Defaults to the logo.svg fill.
-		particles.addBinding(proxy, 'color', { color: { type: 'float' } });
-		particles.addBinding(proxy, 'spring', { min: 0, max: 20 });
-		particles.addBinding(proxy, 'damping', { min: 0, max: 10 });
-		particles.addBinding(proxy, 'curlStrength', { min: 0, max: 1 });
-		particles.addBinding(proxy, 'curlScale', { min: 0.5, max: 10 });
-		particles.addBinding(proxy, 'curlSpeed', { min: 0, max: 2 });
-		particles.addBinding(proxy, 'pointerRadius', { min: 0.02, max: 0.5 });
-		particles.addBinding(proxy, 'pointerForce', { min: 0, max: 5 });
-		particles.addBinding(proxy, 'coupling', { min: 0, max: 2 });
-		particles.addBinding(proxy, 'shimmerSpeed', { min: 0, max: 5 });
-		particles.addBinding(proxy, 'shimmerIntensity', { min: 0, max: 1 });
-		// Capped at 1 (not the earlier-drafted 2): T7 review found sizeVariation
-		// > 2.86 flips sprite corners in the shader's per-particle size formula.
-		particles.addBinding(proxy, 'sizeVariation', { min: 0, max: 1 });
-		particles.addBinding(proxy, 'glintGain', { min: 0, max: 5 });
-		particles.addBinding(proxy, 'maxTilt', { min: 0, max: 30 });
-		particles.addBinding(proxy, 'tiltEase', { min: 0.01, max: 0.3 });
-		particles.addBinding(proxy, 'tiltDepth', { min: 0, max: 0.5 });
+		const proxy = createLiveProxy(getLogoScene, {
+			color: { r: 1, g: 1, b: 1 },
+			rimColor: { r: 1, g: 1, b: 1 }
+		});
+		const heroSim = pane.addFolder({ title: 'Hero: Sim', expanded: false });
+		heroSim.addBinding(proxy, 'count', { readonly: true });
+		heroSim.addBinding(proxy, 'spring', { min: 0, max: 20 });
+		heroSim.addBinding(proxy, 'damping', { min: 0, max: 10 });
+		heroSim.addBinding(proxy, 'curlStrength', { min: 0, max: 1 });
+		heroSim.addBinding(proxy, 'curlScale', { min: 0.5, max: 10 });
+		heroSim.addBinding(proxy, 'curlSpeed', { min: 0, max: 2 });
+		heroSim.addBinding(proxy, 'curlDepth', { min: 0, max: 1 });
+		heroSim.addBinding(proxy, 'coupling', { min: 0, max: 4 });
+		heroSim.addBinding(proxy, 'pointerRadius', { min: 0, max: 0.5 });
+		heroSim.addBinding(proxy, 'pointerForce', { min: 0, max: 10 });
+		heroSim.addBinding(proxy, 'spinGain', { min: 0, max: 30 });
+		heroSim.addBinding(proxy, 'spinDecay', { min: 0, max: 10 });
+
+		const heroMat = pane.addFolder({ title: 'Hero: Material', expanded: false });
+		heroMat.addBinding(proxy, 'color', { color: { type: 'float' } });
+		heroMat.addBinding(proxy, 'rimColor', { color: { type: 'float' } });
+		heroMat.addBinding(proxy, 'opacity', { min: 0, max: 1 });
+		heroMat.addBinding(proxy, 'flakeSize', { min: 0.001, max: 0.02 });
+		heroMat.addBinding(proxy, 'roughness', { min: 0.02, max: 1 });
+		heroMat.addBinding(proxy, 'metallic', { min: 0, max: 1 });
+		heroMat.addBinding(proxy, 'iridescence', { min: 0, max: 1 });
+		heroMat.addBinding(proxy, 'envStrength', { min: 0, max: 3 });
+		heroMat.addBinding(proxy, 'twinkleShare', { min: 0, max: 0.3 });
+		heroMat.addBinding(proxy, 'glintGain', { min: 0, max: 5 });
+		heroMat.addBinding(proxy, 'fogDensity', { min: 0, max: 1 });
+
+		const heroFloor = pane.addFolder({ title: 'Hero: Floor', expanded: false });
+		heroFloor.addBinding(proxy, 'floorGloss', { min: 0, max: 1 });
+		heroFloor.addBinding(proxy, 'floorBlur', { min: 0, max: 4 });
+		heroFloor.addBinding(proxy, 'floorFade', { min: 0, max: 1 });
+		heroFloor.addBinding(proxy, 'shadowStrength', { min: 0, max: 1 });
+
+		const heroCam = pane.addFolder({ title: 'Hero: Camera', expanded: false });
+		heroCam.addBinding(proxy, 'fov', { min: 15, max: 60 });
+		heroCam.addBinding(proxy, 'pitch', { min: -5, max: 20 });
+		heroCam.addBinding(proxy, 'orbitYaw', { min: 0, max: 20 });
+		heroCam.addBinding(proxy, 'orbitPitch', { min: 0, max: 15 });
+		heroCam.addBinding(proxy, 'driftAmount', { min: 0, max: 5 });
+		heroCam.addBinding(proxy, 'driftPeriod', { min: 2, max: 30 });
+		heroCam.addBinding(proxy, 'tiltEase', { min: 0.01, max: 0.3 });
+
+		const heroFinish = pane.addFolder({ title: 'Hero: Finish', expanded: false });
+		heroFinish.addBinding(proxy, 'bloomIntensity', { min: 0, max: 2 });
+		heroFinish.addBinding(proxy, 'bloomThreshold', { min: 0, max: 3 });
+		heroFinish.addBinding(proxy, 'vignette', { min: 0, max: 1 });
 
 		// The scene mounts asynchronously after the panel is created (bake +
 		// buffer setup race — see +layout.svelte's syncParticlesScene), so the

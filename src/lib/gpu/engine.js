@@ -190,7 +190,14 @@ export async function createEngine({ canvas }) {
 
 	// Runs before gpu-curtains renders its scene each frame.
 	curtains.onBeforeRender(() => {
-		for (const cb of frameCallbacks) cb();
+		// One throwing scene must not starve the others (or the fluid) of frames.
+		for (const cb of frameCallbacks) {
+			try {
+				cb();
+			} catch (err) {
+				console.error('[engine] frame callback failed', err);
+			}
+		}
 	});
 
 	let hidden = document.visibilityState === 'hidden';
