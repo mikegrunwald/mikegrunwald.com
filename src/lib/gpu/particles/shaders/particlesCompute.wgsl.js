@@ -1,3 +1,4 @@
+import { COMMON_WGSL } from './common.wgsl.js';
 // Compute-shader particle simulation (spring return-home, damping, curl-noise
 // idle drift). Runs as a gpu-curtains `ComputePass` sharing the SAME storage
 // buffer the render `Plane` reads — see LogoParticlesScene.js header comment
@@ -7,20 +8,20 @@
 // [Phase 2b update: the render `Plane` and its `BufferBinding` counterpart
 // are REMOVED — the reader is now particleRenderer.js, which binds this
 // WritableBufferBinding's raw GPUBuffer directly as read-only storage. The
-// interleaved 32 B/particle layout described below is unchanged and still
+// interleaved layout (now 64 B/particle, see below) is still
 // load-bearing for both sides.]
 //
 // [VERIFY-API] Storage struct/binding declaration — SAME auto-interleave
 // mechanism as the removed render side used (particles.wgsl.js, deleted in
 // Phase 2b / LogoParticlesScene.js [VERIFY-API #2], now historical): the
-// four `array<vec2f>` struct fields (pos, vel, home,
-// seed) passed to the `WritableBufferBinding` constructed in
+// four `array<vec4f>` struct fields (pos, vel, home,
+// normal) passed to the `WritableBufferBinding` constructed in
 // LogoParticlesScene.js are auto-interleaved by gpu-curtains into
-//   struct Particles { pos: vec2f, vel: vec2f, home: vec2f, seed: vec2f };
+//   struct Particles { pos: vec4f, vel: vec4f, home: vec4f, normal: vec4f };
 //   @group(x) @binding(y) var<storage, read_write> particles: array<Particles>;
 // We do NOT declare either the struct or the binding variable here — do not
 // redeclare `particles`, and access instances as `particles[i]` (locked
-// 32 B/particle layout, no `.elements` wrapper).
+// 64 B/particle layout, no `.elements` wrapper).
 //
 // [VERIFY-API] `sim` uniform struct — declared via the ComputePass's
 // `uniforms: { sim: { struct: {...} } }` constructor param in
@@ -44,16 +45,9 @@
 // here (matching the brief's draft) is correct and does not collide with
 // anything gpu-curtains generates.
 //
-// sim uniform struct fields (all f32 unless noted): dt, time, spring,
-// damping, curlStrength, curlScale, curlSpeed, pointer (vec2f, logo-local uv),
-// pointerRadius, pointerForce, pointerVel, pointerActive, coupling, aspect
-// (bake box aspect, 1.153594844873037, used to make forces isotropic in
-// plane-local uv space).
-//
-// --- Task 6 additions ---
-// sim struct extended with planeRect (vec4f: x,y,w,h of the logo box in
-// canvas CSS px), canvasSize (vec2f, canvas CSS px), fluidTexel (vec2f, the
-// fluid velocity target's texelSize — see FluidSimulation.js resize()).
+// sim uniform struct (3D hero): dt, time, spring, damping, curl*, pointer*, coupling,
+// boxHeightPx, spin*, tanHalfFov, viewProj, camPos/Right/Up/Forward, canvasSize
+// (CSS px), fluidTexel, clampExtent — see LogoParticlesScene.js.
 //
 // [VERIFY-API] `fluidVelocity`/`fluidSampler` bindings — declared via the
 // ComputePass's `textures`/`samplers` constructor params in
@@ -72,39 +66,64 @@
 // `visibility: ['compute']` explicitly when constructing it, or the compute
 // bind-group layout would omit the entry entirely and the pipeline would fail
 // to compile/bind.
+// 3D hero sim (2026-12). gpu-curtains injects, from LogoParticlesScene.js:
+//   struct Particles { pos: vec4f, vel: vec4f, home: vec4f, normal: vec4f };
+//   var<storage, read_write> particles: array<Particles>;
+//   struct Sim {...}; var<uniform> sim: Sim;
+//   var fluidVelocity: texture_2d<f32>; var fluidSampler: sampler;
+// The fluid and pointer terms are the WGSL twins of particles/forces.js —
+// keep them in lock-step (forces.test.js is the parity proof).
 export const PARTICLES_COMPUTE = /* wgsl */ `
-struct Particle {
-  pos: vec2f,
-  vel: vec2f,
-  home: vec2f,
-  seed: vec2f,
-};
+${COMMON_WGSL}
 
-// --- 2D value-gradient noise + analytic-ish curl via central differences ---
-fn hash22(p: vec2f) -> vec2f {
-  var q = vec2f(dot(p, vec2f(127.1, 311.7)), dot(p, vec2f(269.5, 183.3)));
+fn hash33(p: vec3f) -> vec3f {
+  let q = vec3f(
+    dot(p, vec3f(127.1, 311.7, 74.7)),
+    dot(p, vec3f(269.5, 183.3, 246.1)),
+    dot(p, vec3f(113.5, 271.9, 124.6))
+  );
   return -1.0 + 2.0 * fract(sin(q) * 43758.5453123);
 }
 
-fn noise2(p: vec2f) -> f32 {
+fn noise3(p: vec3f) -> f32 {
   let i = floor(p);
   let f = fract(p);
   let u = f * f * (3.0 - 2.0 * f);
+  let n000 = dot(hash33(i + vec3f(0.0, 0.0, 0.0)), f - vec3f(0.0, 0.0, 0.0));
+  let n100 = dot(hash33(i + vec3f(1.0, 0.0, 0.0)), f - vec3f(1.0, 0.0, 0.0));
+  let n010 = dot(hash33(i + vec3f(0.0, 1.0, 0.0)), f - vec3f(0.0, 1.0, 0.0));
+  let n110 = dot(hash33(i + vec3f(1.0, 1.0, 0.0)), f - vec3f(1.0, 1.0, 0.0));
+  let n001 = dot(hash33(i + vec3f(0.0, 0.0, 1.0)), f - vec3f(0.0, 0.0, 1.0));
+  let n101 = dot(hash33(i + vec3f(1.0, 0.0, 1.0)), f - vec3f(1.0, 0.0, 1.0));
+  let n011 = dot(hash33(i + vec3f(0.0, 1.0, 1.0)), f - vec3f(0.0, 1.0, 1.0));
+  let n111 = dot(hash33(i + vec3f(1.0, 1.0, 1.0)), f - vec3f(1.0, 1.0, 1.0));
   return mix(
-    mix(dot(hash22(i + vec2f(0.0, 0.0)), f - vec2f(0.0, 0.0)),
-        dot(hash22(i + vec2f(1.0, 0.0)), f - vec2f(1.0, 0.0)), u.x),
-    mix(dot(hash22(i + vec2f(0.0, 1.0)), f - vec2f(0.0, 1.0)),
-        dot(hash22(i + vec2f(1.0, 1.0)), f - vec2f(1.0, 1.0)), u.x),
-    u.y
+    mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+    mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y),
+    u.z
   );
 }
 
-// Divergence-free 2D flow: curl of scalar noise field n -> (dn/dy, -dn/dx).
-fn curlNoise(p: vec2f) -> vec2f {
+fn potential(p: vec3f) -> vec3f {
+  return vec3f(noise3(p), noise3(p + vec3f(31.4, 17.1, 5.9)), noise3(p + vec3f(-12.7, 44.3, 23.1)));
+}
+
+// Divergence-free 3D drift: curl of a vector noise potential.
+fn curlNoise3(p: vec3f) -> vec3f {
   let e = 0.01;
-  let dx = noise2(p + vec2f(e, 0.0)) - noise2(p - vec2f(e, 0.0));
-  let dy = noise2(p + vec2f(0.0, e)) - noise2(p - vec2f(0.0, e));
-  return vec2f(dy, -dx) / (2.0 * e);
+  let dx = vec3f(e, 0.0, 0.0);
+  let dy = vec3f(0.0, e, 0.0);
+  let dz = vec3f(0.0, 0.0, e);
+  let px0 = potential(p - dx);
+  let px1 = potential(p + dx);
+  let py0 = potential(p - dy);
+  let py1 = potential(p + dy);
+  let pz0 = potential(p - dz);
+  let pz1 = potential(p + dz);
+  let x = (py1.z - py0.z) - (pz1.y - pz0.y);
+  let y = (pz1.x - pz0.x) - (px1.z - px0.z);
+  let z = (px1.y - px0.y) - (py1.x - py0.x);
+  return vec3f(x, y, z) / (2.0 * e);
 }
 
 @compute @workgroup_size(64)
@@ -113,50 +132,60 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (i >= arrayLength(&particles)) { return; }
 
   var p = particles[i];
+  var pos = p.pos.xyz;
+  let home = p.home.xyz;
+  let seed = p.pos.w;
 
-  // Work in aspect-corrected space so forces are visually isotropic.
-  let asp = vec2f(sim.aspect, 1.0);
-  let pos = p.pos * asp;
-  let home = p.home * asp;
+  var force = (home - pos) * sim.spring;
+  let drift = curlNoise3(pos * sim.curlScale + vec3f(sim.time * sim.curlSpeed, seed, seed * 0.37));
+  force += drift * vec3f(1.0, 1.0, sim.curlDepth) * sim.curlStrength;
 
-  var force = vec2f(0.0);
+  // Screen-space terms (forces.js twins): project, then convert screen px
+  // to world units at this grain's view depth along camera right/up.
+  let clip = sim.viewProj * vec4f(pos, 1.0);
+  let viewZ = dot(pos - sim.camPos, sim.camForward);
+  if (clip.w > 1e-4 && viewZ > 1e-4) {
+    let ndc = clip.xy / clip.w;
+    let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let worldPerPx = 2.0 * viewZ * sim.tanHalfFov / sim.canvasSize.y;
 
-  // Spring back to home.
-  force += (home - pos) * sim.spring;
+    if (sim.coupling > 0.0) {
+      // Sim-texel units/s -> uv/s -> CSS px/s (y down), as the 2D field did.
+      let v = textureSampleLevel(fluidVelocity, fluidSampler, uv, 0.0).xy;
+      let vPx = v * sim.fluidTexel * sim.canvasSize;
+      force += (vPx.x * sim.camRight - vPx.y * sim.camUp) * (sim.coupling * worldPerPx);
+    }
 
-  // Curl-noise idle drift (smoky churn), phase-offset per particle.
-  let drift = curlNoise(pos * sim.curlScale + vec2f(sim.time * sim.curlSpeed, p.seed.x));
-  force += drift * sim.curlStrength;
-
-  // Pointer repulsion, scaled by cursor speed (Task 5 wires uniforms; active
-  // flag is 0 until Task 6 supplies real pointer data — the code is complete).
-  let toP = pos - sim.pointer * asp;
-  let dist = length(toP);
-  if (sim.pointerActive > 0.5 && dist < sim.pointerRadius) {
-    let falloff = 1.0 - dist / sim.pointerRadius;
-    force += normalize(toP + vec2f(1e-5)) * falloff * falloff * sim.pointerForce * (0.35 + sim.pointerVel);
+    if (sim.pointerActive > 0.5) {
+      let grainPx = uv * sim.canvasSize;
+      let d = (grainPx - sim.pointer) / sim.boxHeightPx;
+      let dist = length(d);
+      if (dist < sim.pointerRadius) {
+        let fall = 1.0 - dist / sim.pointerRadius;
+        let n = normalize(d + vec2f(1e-5));
+        let mag = fall * fall * sim.pointerForce * (0.35 + sim.pointerVel) * sim.boxHeightPx * worldPerPx;
+        force += (n.x * sim.camRight - n.y * sim.camUp) * mag;
+      }
+    }
   }
 
-  // One-way fluid coupling: sample the fluid's velocity field at this
-  // particle's screen position and advect along the current.
-  // planeRect = (x, y, w, h) of the logo box in canvas CSS px; canvasSize in CSS px.
-  if (sim.coupling > 0.0) {
-    let screenUv = (sim.planeRect.xy + p.pos * sim.planeRect.zw) / sim.canvasSize;
-    // Fluid velocity is stored in sim-texel units/sec (see FluidSimulation
-    // advection); texelSize converts to uv/sec, planeRect scale converts to
-    // logo-local units/sec. textureSampleLevel: compute shaders have no
-    // implicit derivatives.
-    let v = textureSampleLevel(fluidVelocity, fluidSampler, screenUv, 0.0).xy;
-    let vUv = v * sim.fluidTexel;                       // uv/sec in canvas space
-    let vLocal = vUv * (sim.canvasSize / sim.planeRect.zw); // logo-local/sec
-    force += vLocal * asp * sim.coupling;
-  }
-
-  var vel = p.vel + force * sim.dt;
+  var vel = p.vel.xyz + force * sim.dt;
   vel *= max(0.0, 1.0 - sim.damping * sim.dt);
+  pos += vel * sim.dt;
 
-  p.vel = vel;
-  p.pos = (pos + vel * sim.dt) / asp;
+  var spin = p.vel.w + length(vel) * sim.spinGain * sim.dt;
+  spin *= max(0.0, 1.0 - sim.spinDecay * sim.dt);
+
+  // Defensive clamp (Phase 2b): never let a bad value escape into the draw.
+  if (!(finite3(pos) && finite3(vel) && isFiniteF(spin))) {
+    pos = home;
+    vel = vec3f(0.0);
+    spin = 0.0;
+  }
+  pos = clamp(pos, -sim.clampExtent, sim.clampExtent);
+
+  p.pos = vec4f(pos, seed);
+  p.vel = vec4f(vel, spin);
   particles[i] = p;
 }
 `;

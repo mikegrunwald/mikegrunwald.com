@@ -1,3 +1,13 @@
+// === Hero 3D grains (2026-12, docs/superpowers/specs/2026-12-11-hero-3d-grains-design.md) ===
+// The notes below (gpu-curtains API resolutions #1-#17) remain accurate for
+// the ComputePass, WritableBufferBinding, fluid-velocity Texture/Sampler and
+// FullscreenPlane composite bridge, which this scene still uses unchanged.
+// Notes describing the 2D sprite render path, `logoLocalToNdc`,
+// particleRenderer.js and the NDC-shift tilt are HISTORICAL: the renderer is
+// now particles/heroRenderer.js (raw WebGPU, own camera from
+// particles/camera.js fitted to the DOM box every frame) and tilt is a camera
+// orbit. Particle layout is now 64 B: pos/vel/home/normal as vec4f.
+//
 // gpu-curtains 0.16.3 API resolution notes (Task 4, [VERIFY-API] markers from
 // task-4-brief.md). Verified against node_modules/gpu-curtains/dist/types/**/*.d.ts
 // (shapes) and the corresponding dist/esm/**/*.mjs runtime source (actual
@@ -513,39 +523,18 @@ import {
 	FullscreenPlane
 } from 'gpu-curtains';
 import { bakeLogoImage } from '../particles/bakeLogo.js';
-import { sampleSpawnPoints } from '../particles/spawnSampler.js';
+import { sampleSolidSpawn } from '../particles/spawnSampler.js';
 import { mulberry32 } from '../utils/rng.js';
 import { createBudgetGuard } from '../particles/budgetGuard.js';
-import { tiltFalloff, TILT_MARGIN } from '../particles/tiltFalloff.js';
+import { tiltFalloff } from '../particles/tiltFalloff.js';
 import { PARTICLES_COMPUTE } from '../particles/shaders/particlesCompute.wgsl.js';
-import {
-	createParticleRenderer,
-	logoLocalToNdc,
-	PARTICLE_RENDER_UNIFORM_SIZE
-} from '../particles/particleRenderer.js';
+import { createHeroRenderer } from '../particles/heroRenderer.js';
+import { DEG, fitCamera, mirrorY, multiply, projectToCss } from '../particles/camera.js';
+import { packFrame, FRAME_UNIFORM_FLOATS } from '../particles/frameUniforms.js';
 
-// Bake box aspect (width/height), locked in Task 2/3 — reused here so
-// compute-side forces stay isotropic regardless of the plane's aspect ratio.
-const BAKE_ASPECT = 1.153594844873037;
-
-// --- Safety-valve additions (2026-07-17) ------------------------------
-// The homepage hero (150k desktop particles over the fluid) froze a real
-// M1/16GB machine hard enough to need a power-button restart (swap storm,
-// 2.1GB dirtied). Until the root cause is bisected, this scene must be
-// UNABLE to take a machine down again, and must double as the low-count
-// diagnostic instrument for that bisection session. Two independent
-// mechanisms:
-//
-// 1. `?pcount=N` URL override (read once, here, at scene construction —
-//    no runtime re-read/observer, so it's production-safe and can't be
-//    toggled mid-session by page content). Clamped to [1000, 150000] so a
-//    malformed/malicious query string can't request an unbounded count;
-//    150000 is deliberately still reachable so a capable machine can dial
-//    back up to the full production density once the freeze is
-//    understood — see webgpu-refactor-status memory / the safety-valve
-//    report for the bisection plan. `?noparticles` (skip scene creation
-//    entirely) is handled one level up, in +layout.svelte's
-//    syncParticlesScene — this module never sees that case.
+// Safety valve (2026-07-17): see the header block above this file's imports
+// in git history; `?pcount=N` is clamped so a query string can't request an
+// unbounded buffer. `?noparticles` is handled in +layout.svelte.
 const MIN_PARTICLE_COUNT = 1000;
 const MAX_PARTICLE_COUNT = 150000;
 
@@ -558,19 +547,11 @@ function resolveParticleCount(defaultCount) {
 	return Math.min(MAX_PARTICLE_COUNT, Math.max(MIN_PARTICLE_COUNT, n));
 }
 
-// Matches FluidScene's PREMULTIPLIED_BLEND pattern (canvas alphaMode is
-// 'premultiplied'; gpu-curtains' generic `transparent: true` default is
-// straight-alpha, so this must be set explicitly — see FluidScene.js/Task 9).
 const PREMULTIPLIED_BLEND = {
 	color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
 	alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
 };
 
-// Composite bridge fragment — identical shape to FluidScene.js's PASSTHROUGH_FRAG,
-// sampling this scene's own offscreen `particleRenderer` output instead of the
-// fluid's. Default vertex shader / `VSOutput` struct / `main` entry point /
-// `defaultSampler` auto-add are all the same proven FullscreenPlane mechanism
-// (see FluidScene.js header comment + GrainPass.js note).
 const PARTICLES_COMPOSITE_FRAG = /* wgsl */ `
 struct VSOutput {
   @builtin(position) position: vec4f,
@@ -582,9 +563,11 @@ struct VSOutput {
 }
 `;
 
+const rgb = (c) => [c.r, c.g, c.b];
+
 export class LogoParticlesScene {
 	static async create({ engine, element, fluidScene = null, seed = Date.now(), onGuardKill }) {
-		const imageData = await bakeLogoImage();
+		const imageData = await bakeLogoImage({ maskUrl: null });
 		return new LogoParticlesScene({ engine, element, fluidScene, seed, imageData, onGuardKill });
 	}
 
@@ -593,92 +576,95 @@ export class LogoParticlesScene {
 		this.element = element;
 		this.fluidScene = fluidScene;
 		this.destroyed = false;
-		// Layout-provided teardown hook — see the safety-valve header note above
-		// and the 'kill' branch of update() below. Not required (defaults to a
-		// no-op) so this scene stays constructible from tests/dev harnesses that
-		// don't wire a layout.
 		this.onGuardKill = onGuardKill;
-		// One-way for the session once 'degrade' fires — see update().
 		this.suspended = false;
 		this.guard = createBudgetGuard();
 
 		const isMobile = engine.quality.tier === 'mobile';
-		// Conservative default (spec amendment 2026-07-17, sanctioned by the
-		// freeze above): desktop drops 150000 -> 50000; mobile is unchanged at
-		// 40000 (already conservative). `?pcount=N` can still reach the full
-		// 150000 for capable machines — see resolveParticleCount above.
 		const defaultCount = isMobile ? 40000 : 50000;
 		this.params = {
 			count: resolveParticleCount(defaultCount),
-			size: 0.00175, // sprite radius, plane-local units
-			opacity: 0.6,
-			// Flat tint matching the CSS logo's fill (static/images/logo.svg,
-			// fill="#33C5F3") — the smoke-mask density lives in per-particle
-			// brightness (seed.y), so a flat tint reproduces the original look.
-			color: { r: 51 / 255, g: 197 / 255, b: 243 / 255 },
+			opacity: 1,
+			color: { r: 51 / 255, g: 197 / 255, b: 243 / 255 }, // logo.svg fill #33C5F3
+			// Sim — today's constants; one world unit == one logo-box height,
+			// the same unit the 2D field used, so these carry over unchanged.
 			spring: 2.0,
 			damping: 1.3,
 			curlStrength: 0.06,
 			curlScale: 6.0,
 			curlSpeed: 1.0,
+			curlDepth: 0.35,
 			pointerRadius: 0.01,
 			pointerForce: 5.0,
 			coupling: 2.0,
-			shimmerSpeed: 1.6,
-			shimmerIntensity: 0.45,
-			sizeVariation: 0.99,
+			spinGain: 6.0,
+			spinDecay: 1.5,
+			// Form
+			thickness: 0.06, // construction-time only
+			flakeSize: 0.004,
+			// Material
+			roughness: 0.25,
+			metallic: 0.3,
+			iridescence: 0.35,
+			envStrength: 0.8,
+			twinkleShare: 0.06,
 			glintGain: 2.0,
-			// Tilt (spec amendment 2026-07-14): production tilt.js tuning carried over.
-			maxTilt: 13, // degrees
+			rimColor: { r: 0.55, g: 0.8, b: 1.0 },
+			keyDir: [-0.5, 0.7, 0.6],
+			fogDensity: 0.12,
+			// Floor
+			floorGloss: 0.55,
+			floorBlur: 1.0,
+			floorFade: 0.18,
+			shadowStrength: 0.55,
+			// Camera (degrees / seconds)
+			fov: 30,
+			pitch: 6,
+			orbitYaw: 6,
+			orbitPitch: 4,
+			driftAmount: 1.5,
+			driftPeriod: 12,
 			tiltEase: 0.067,
-			tiltDepth: 0.12 // per-particle z spread in plane-local units (parallax)
+			// Finish
+			bloomIntensity: isMobile ? 0 : 0.6,
+			bloomThreshold: 0.9,
+			vignette: 0.25
 		};
 
-		const rng = mulberry32(seed);
-		const { positions, brightness } = sampleSpawnPoints(imageData, {
-			count: this.params.count,
-			rng
-		});
-
-		// [VERIFY-API #2] Four separate SoA arrays (NOT a single hand-interleaved
-		// buffer) — gpu-curtains auto-interleaves matching-length array-typed
-		// struct fields into the locked 32 B/particle AoS layout. vel starts at
-		// zero (no motion until Task 5); home mirrors the spawn position (T5's
-		// spring target); seed.x is a random phase, seed.y is bake brightness.
 		const count = this.params.count;
-		const posArr = positions; // already Float32Array(count * 2), pos == home at spawn
-		const velArr = new Float32Array(count * 2); // zeroed: static field, Task 4 has no motion
-		const homeArr = new Float32Array(positions); // copy: independent buffer from pos
-		const seedArr = new Float32Array(count * 2);
+		const rng = mulberry32(seed);
+		const spawn = sampleSolidSpawn(imageData, { count, thickness: this.params.thickness, rng });
+		const homeArr = new Float32Array(count * 4);
 		for (let i = 0; i < count; i++) {
-			seedArr[i * 2 + 0] = rng() * Math.PI * 2; // phase
-			seedArr[i * 2 + 1] = brightness[i]; // brightness
+			homeArr[i * 4] = spawn.pos[i * 4];
+			homeArr[i * 4 + 1] = spawn.pos[i * 4 + 1];
+			homeArr[i * 4 + 2] = spawn.pos[i * 4 + 2];
+			homeArr[i * 4 + 3] = spawn.brightness[i];
 		}
+		this.floorY = spawn.bounds.minY - 0.005;
+		this.logoHalfWidth = Math.max(-spawn.bounds.minX, spawn.bounds.maxX);
+		this.halfDepth = this.params.thickness / 2;
+		// Generous box around the logo for the defensive position clamp.
+		this.clampExtent = [this.logoHalfWidth + 1, 1.5, 1.5];
 
-		// [VERIFY-API #6/#14] The particle struct shape (four `array<vec2f>` SoA
-		// fields, matching order pos/vel/home/seed) locks the 32 B/particle AoS
-		// layout the compute shader (and the offscreen render shader) both read.
-		// Only ONE binding owns this buffer now (see Task 2 note #14) — the
-		// render side no longer needs a second `BufferBinding` counterpart.
+		// Verified 2026-12-11: four array<vec4f> fields interleave to 64 B
+		// (struct Particles { pos, vel, home, normal: vec4f }).
 		this.particlesComputeBinding = new WritableBufferBinding({
 			label: 'particles',
 			name: 'particles',
 			struct: {
-				pos: { type: 'array<vec2f>', value: posArr },
-				vel: { type: 'array<vec2f>', value: velArr },
-				home: { type: 'array<vec2f>', value: homeArr },
-				seed: { type: 'array<vec2f>', value: seedArr }
+				pos: { type: 'array<vec4f>', value: spawn.pos },
+				vel: { type: 'array<vec4f>', value: new Float32Array(count * 4) },
+				home: { type: 'array<vec4f>', value: homeArr },
+				normal: { type: 'array<vec4f>', value: spawn.normal }
 			}
 		});
 
-		// [VERIFY-API #9] Fluid-velocity coupling texture + sampler — see header
-		// note #9/#10. `this.hasFluid` gates real aliasing vs the inert 1x1
-		// placeholder; either way a valid GPUTexture is always bound so the
-		// compute pipeline (one static WGSL string, coupling branch is real
-		// control flow) always compiles.
+		// Fluid-velocity coupling texture + sampler — unchanged from the 2D
+		// scene (header notes #9/#10): alias the fluid's velocityShared target,
+		// or keep an inert 1x1 placeholder with coupling forced to 0.
 		this.hasFluid = !!fluidScene?.sim?.velocitySharedTexture;
 		const velocitySrc = this.hasFluid ? fluidScene.sim.velocitySharedTexture : null;
-
 		this.fluidVelocitySampler = new Sampler(engine.curtains, {
 			label: 'fluid-velocity-sampler',
 			name: 'fluidSampler',
@@ -687,7 +673,6 @@ export class LogoParticlesScene {
 			addressModeU: 'clamp-to-edge',
 			addressModeV: 'clamp-to-edge'
 		});
-
 		this.fluidVelocityTexture = new Texture(engine.curtains, {
 			label: 'fluid-velocity-coupling',
 			name: 'fluidVelocity',
@@ -695,31 +680,29 @@ export class LogoParticlesScene {
 			fixedSize: velocitySrc
 				? { width: velocitySrc.width, height: velocitySrc.height }
 				: { width: 1, height: 1 },
-			visibility: ['compute'], // load-bearing — Texture defaults to fragment-only, see note #9
+			visibility: ['compute'], // load-bearing — Texture defaults to fragment-only
 			autoDestroy: false
 		});
 		if (velocitySrc) {
-			// Drop the placeholder GPUTexture the constructor just allocated
-			// (never rendered into) before aliasing onto the real fluid
-			// velocityShared texture — same pattern as FluidScene's
-			// curtainsTexture bridge.
 			this.fluidVelocityTexture.texture?.destroy();
 			this.fluidVelocityTexture.copyGPUTexture(velocitySrc.texture);
 		}
-		// else: keep the auto-allocated 1x1 placeholder (zero-initialized by
-		// the WebGPU spec) — never sampled, sim.coupling is forced to 0 below.
 
-		// [VERIFY-API #7] dispatchSize is workgroups, not particle count —
-		// workgroup_size(64) in particlesCompute.wgsl.js, so ceil(count/64).
-		// [VERIFY-API #12] `autoRender: false` — this ComputePass is NEVER
-		// dispatched by gpu-curtains' own automatic scene walk; update() drives
-		// it by hand, in the same encoder as the offscreen particle render.
+		// Render-side env/floor/fog fluid colour: the fluid's own output target
+		// (raw GPUTexture view, re-read each frame because sim.resize() replaces
+		// it). Without a fluid, a 1x1 black texture we own.
+		this.blackTexture = engine.device.createTexture({
+			label: 'hero-black-1x1',
+			size: { width: 1, height: 1 },
+			format: 'rgba16float',
+			usage: GPUTextureUsage.TEXTURE_BINDING
+		});
+		this.blackView = this.blackTexture.createView();
+
 		this.computePass = new ComputePass(engine.curtains, {
 			label: 'logo-particles-sim',
 			autoRender: false,
-			shaders: {
-				compute: { code: PARTICLES_COMPUTE }
-			},
+			shaders: { compute: { code: PARTICLES_COMPUTE } },
 			dispatchSize: Math.ceil(count / 64),
 			bindings: [this.particlesComputeBinding],
 			textures: [this.fluidVelocityTexture],
@@ -734,30 +717,36 @@ export class LogoParticlesScene {
 						curlStrength: { type: 'f32', value: this.params.curlStrength },
 						curlScale: { type: 'f32', value: this.params.curlScale },
 						curlSpeed: { type: 'f32', value: this.params.curlSpeed },
+						curlDepth: { type: 'f32', value: this.params.curlDepth },
 						pointer: { type: 'vec2f', value: [0, 0] },
 						pointerRadius: { type: 'f32', value: this.params.pointerRadius },
 						pointerForce: { type: 'f32', value: this.params.pointerForce },
 						pointerVel: { type: 'f32', value: 0 },
 						pointerActive: { type: 'f32', value: 0 },
 						coupling: { type: 'f32', value: this.params.coupling },
-						aspect: { type: 'f32', value: BAKE_ASPECT },
-						// Task 6 additions — see FLUID_COUPLING_SLOT in
-						// particlesCompute.wgsl.js and update() below.
-						planeRect: { type: 'vec4f', value: [0, 0, 0, 0] },
+						boxHeightPx: { type: 'f32', value: 1 },
+						spinGain: { type: 'f32', value: this.params.spinGain },
+						spinDecay: { type: 'f32', value: this.params.spinDecay },
+						tanHalfFov: { type: 'f32', value: 0.27 },
+						viewProj: { type: 'mat4x4f', value: new Float32Array(16) },
+						camPos: { type: 'vec3f', value: [0, 0, 3] },
+						camRight: { type: 'vec3f', value: [1, 0, 0] },
+						camUp: { type: 'vec3f', value: [0, 1, 0] },
+						camForward: { type: 'vec3f', value: [0, 0, -1] },
 						canvasSize: { type: 'vec2f', value: [1, 1] },
-						fluidTexel: { type: 'vec2f', value: [0, 0] }
+						fluidTexel: { type: 'vec2f', value: [0, 0] },
+						clampExtent: { type: 'vec3f', value: this.clampExtent }
 					}
 				}
 			}
 		});
 
-		// [VERIFY-API #13] Unprojected offscreen particle renderer (Task 1) +
-		// FluidScene-style composite bridge. Offscreen target sized in DEVICE
-		// px (visual sharpness — see note #16); composited via a FullscreenPlane
-		// that draws after the fluid (renderOrder) and before grain (structural).
 		const { width: devW, height: devH } = engine.getCanvasSize();
-		this.particleRenderer = createParticleRenderer(engine.device, { format: 'rgba16float' });
-		this.particleRenderer.resize(devW, devH);
+		this.renderer = createHeroRenderer(engine.device, {
+			reflectionScale: isMobile ? 0.25 : 0.5,
+			bloom: !isMobile
+		});
+		this.renderer.resize(devW, devH);
 
 		this.particlesCompositeTexture = new Texture(engine.curtains, {
 			label: 'logo-particles-composite',
@@ -766,11 +755,8 @@ export class LogoParticlesScene {
 			fixedSize: { width: devW, height: devH },
 			autoDestroy: false
 		});
-		// Drop the placeholder GPUTexture the constructor just allocated before
-		// aliasing onto particleRenderer's real (already-created) output target
-		// — same pattern as FluidScene's curtainsTexture bridge.
 		this.particlesCompositeTexture.texture?.destroy();
-		this.particlesCompositeTexture.copyGPUTexture(this.particleRenderer.outputTexture);
+		this.particlesCompositeTexture.copyGPUTexture(this.renderer.outputTexture);
 
 		this.compositePlane = new FullscreenPlane(engine.curtains, {
 			label: 'logo-particles-composite',
@@ -778,34 +764,24 @@ export class LogoParticlesScene {
 			transparent: true,
 			targets: [{ blend: PREMULTIPLIED_BLEND }],
 			textures: [this.particlesCompositeTexture],
-			renderOrder: 1 // load-bearing here — see note #13 (draws after the fluid's renderOrder-0 plane)
+			renderOrder: 1 // draws after the fluid's renderOrder-0 plane
 		});
 
-		// Reused every frame to avoid a per-frame Float32Array allocation —
-		// see particlesRender.wgsl.js header for the 96 B / 24-float field
-		// layout (rect, canvas, size, opacity, time, shimmer*, glintGain, tilt,
-		// tiltDepth).
-		this._uniformArray = new Float32Array(PARTICLE_RENDER_UNIFORM_SIZE / 4);
-
+		this._frame = new Float32Array(FRAME_UNIFORM_FLOATS);
 		this._lastFrameTime = performance.now();
 		this._simTime = 0;
-		// Previous-frame pointer texcoords, for locally-derived pointer speed
-		// (see update() — input.js's own deltas go stale when the mouse stops).
 		this._prevPtrX = 0;
 		this._prevPtrY = 0;
-		// Tilt Step 1b: current eased tilt (radians), lerped toward a
-		// pointer-driven target each frame in update(). Now baked into the
-		// render uniform's `tilt` field instead of a Plane's rotation — see
-		// note #11's Task 2 update / note #17.
-		this.tiltX = 0;
-		this.tiltY = 0;
+		// Eased orbit offsets (radians), replacing the old NDC tilt.
+		this.orbitX = 0; // pitch offset
+		this.orbitY = 0; // yaw offset
+		this.camera = null;
+		// Touch devices: no hover, so the orbit would chase the last tap. Spec:
+		// drift only there (the fluid/pointer push still applies).
+		this.canHover = typeof matchMedia === 'function' ? matchMedia('(hover: hover)').matches : true;
 
-		// Re-bridge BOTH the fluid-velocity texture (if any) and the particle
-		// composite texture after every engine resize — see header note #9's
-		// resize caveat (fixedSize Texture#resize() is a no-op) and note #13.
-		// Always subscribed now (previously conditional on hasFluid, since only
-		// the fluid-velocity rebridge used to live here) — the particle
-		// composite rebridge is unconditional.
+		// Resize: FluidScene subscribed first (constructed first), so its new
+		// velocity/output targets already exist here (header note #9 caveat).
 		this.unsubResize = engine.onResize(() => {
 			if (this.destroyed) return;
 			if (this.hasFluid) {
@@ -813,8 +789,8 @@ export class LogoParticlesScene {
 				if (fresh) this.fluidVelocityTexture.copyGPUTexture(fresh.texture);
 			}
 			const { width: w, height: h } = engine.getCanvasSize();
-			this.particleRenderer.resize(w, h);
-			this.particlesCompositeTexture.copyGPUTexture(this.particleRenderer.outputTexture);
+			this.renderer.resize(w, h);
+			this.particlesCompositeTexture.copyGPUTexture(this.renderer.outputTexture);
 		});
 
 		this.unsubFrame = engine.onFrame(() => this.update());
@@ -829,103 +805,92 @@ export class LogoParticlesScene {
 		this._lastFrameTime = now;
 		this._simTime += dt;
 
-		// Safety-valve watchdog (see budgetGuard.js + header note above). Sampled
-		// EVERY frame, even while already `suspended` — a 'degrade' already
-		// applied doesn't stop heap growth or continued bad frames from later
-		// escalating to 'kill' (that's the whole point of a second-strike
-		// watchdog). frameMs MUST be the raw, unclamped elapsed time: the sim's
-		// `dt` above is capped at 33ms, and the guard's badFrameMs threshold is
-		// 80ms — feeding it the clamped value would make slow frames invisible
-		// to the watchdog (they'd all read as 33ms) and the entire degrade/
-		// frame-time-kill path unreachable. heapMB is Chrome-only
-		// (`performance.memory` is a non-standard Chrome extension); on other
-		// browsers it's `undefined`, which the guard's heap check treats as "no
-		// reading" and simply never fires on (see budgetGuard.js's typeof
-		// check) — not a broken guard, just an inert one on non-Chrome.
-		const frameMs = rawFrameMs;
+		// Watchdog gets the RAW frame time (the 33 ms clamp would hide slow frames).
 		const heapMB = performance.memory ? performance.memory.usedJSHeapSize / 1048576 : undefined;
-		const verdict = this.guard.sample({ frameMs, heapMB });
-
+		const verdict = this.guard.sample({ frameMs: rawFrameMs, heapMB });
 		if (verdict === 'kill') {
-			// One-way: this scene does not resurrect itself. The layout owns
-			// actually tearing the instance down (destroy() + clearing its own
-			// `logoScene` ref + swapping the CSS logo back in) so a single
-			// source of truth decides "is there a live particle scene" — see
-			// +layout.svelte's onGuardKill wiring.
 			console.error('[particles] killed: budget guard exceeded (slow frames and/or heap growth)');
 			this.onGuardKill?.();
 			return;
 		}
 		if (verdict === 'degrade' && !this.suspended) {
-			// Cheap immediate relief: stop the compute dispatch (the expensive
-			// per-frame N-particle spring/curl/fluid-coupling pass) — particles
-			// freeze in place but keep rendering (and keep tracking scroll/
-			// resize), at half opacity as a visible "something's wrong" signal.
-			// See header note #17 for why the render side keeps running here
-			// unlike the pre-Task-2 scene.
 			this.suspended = true;
 			this.params.opacity *= 0.5;
 			console.warn('[particles] degraded: slow frames — compute paused, opacity halved');
 		}
 
-		// [VERIFY-API #15] Rect sanity guard: reuse logoLocalToNdc's own
-		// finite/positive validity check via a cheap probe point rather than
-		// re-deriving it. `element.getBoundingClientRect()` is the manual
-		// DOM-sync replacement for the old Plane's automatic boundingRect.
-		const rect = this.element.getBoundingClientRect();
-		const { width: cw, height: ch } = this.engine.input.getSize(); // CSS px — see note #16
-		const probe = logoLocalToNdc({
-			px: 0,
-			py: 0,
-			rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
-			canvas: { width: cw, height: ch }
-		});
-		if (!probe.ok) return; // fluid keeps running via its own independent onFrame subscriber.
+		const r = this.element.getBoundingClientRect();
+		const rect = { left: r.left, top: r.top, width: r.width, height: r.height };
+		const { width: cw, height: ch } = this.engine.input.getSize(); // CSS px
+		const canvas = { width: cw, height: ch };
 
-		// Pointer -> logo-local uv. rect is CSS px (getBoundingClientRect);
-		// input texcoords are already canvas CSS uv (Phase 1 fix, see input.js).
+		// Pointer -> logo-local (0..1 across the box) for orbit falloff, and
+		// canvas CSS px for the compute pointer term.
 		const ptr = this.engine.input.pointers[0];
 		const localX = (ptr.texcoordX * cw - rect.left) / rect.width;
 		const localY = (ptr.texcoordY * ch - rect.top) / rect.height;
-		// Pointer speed must be derived from OUR OWN frame-to-frame delta, not
-		// from ptr.deltaX/deltaY: input.js only recomputes those inside its
-		// mousemove handler (and only zeroes them on mousedown), so once the
-		// pointer stops moving the last non-zero delta persists forever — glint
-		// and sim.pointerVel would stay pinned high indefinitely. input.js's
-		// delta semantics are parity-locked to the fluid's splat behavior and
-		// must not be changed, hence the local re-derivation here.
+		// Own frame-to-frame delta: input.js deltas go stale when the mouse stops.
 		const dxT = ptr.texcoordX - this._prevPtrX;
 		const dyT = ptr.texcoordY - this._prevPtrY;
 		this._prevPtrX = ptr.texcoordX;
 		this._prevPtrY = ptr.texcoordY;
-		// dt is the clamped sim step (>0 after the first frame); guard anyway so
-		// a zero-length frame can't produce Infinity.
 		const speed = dt > 0 ? Math.hypot(dxT, dyT) / dt : 0;
-		const inside =
-			localX > -TILT_MARGIN &&
-			localX < 1 + TILT_MARGIN &&
-			localY > -TILT_MARGIN &&
-			localY < 1 + TILT_MARGIN;
+
+		// Orbit toward the pointer with the old tilt's continuous falloff.
+		const nx = Math.min(Math.max(localX * 2 - 1, -1), 1);
+		const ny = Math.min(Math.max(localY * 2 - 1, -1), 1);
+		const falloff = tiltFalloff(localX, localY);
+		const orbitFalloff = this.canHover ? falloff : 0;
+		const targetYaw = nx * this.params.orbitYaw * DEG * orbitFalloff;
+		const targetPitch = -ny * this.params.orbitPitch * DEG * orbitFalloff;
+		this.orbitY += (targetYaw - this.orbitY) * this.params.tiltEase;
+		this.orbitX += (targetPitch - this.orbitX) * this.params.tiltEase;
+		if (!Number.isFinite(this.orbitX)) this.orbitX = 0;
+		if (!Number.isFinite(this.orbitY)) this.orbitY = 0;
+
+		const w = (Math.PI * 2) / Math.max(this.params.driftPeriod, 0.1);
+		const drift = this.params.driftAmount * DEG;
+		const yaw = this.orbitY + Math.sin(this._simTime * w) * drift;
+		const pitch =
+			this.params.pitch * DEG + this.orbitX + Math.sin(this._simTime * w * 0.73 + 1.3) * drift;
+
+		const cam = fitCamera({
+			rect,
+			canvas,
+			fovY: this.params.fov * DEG,
+			halfDepth: this.halfDepth,
+			yaw,
+			pitch
+		});
+		if (!cam) return; // unusable rect (detached/zero-size): skip this frame; fluid keeps running.
+		this.camera = { ...cam, canvas };
 
 		if (!this.suspended) {
 			const sim = this.computePass.uniforms.sim;
+			const p = this.params;
 			sim.dt.value = dt;
 			sim.time.value = this._simTime;
-			sim.spring.value = this.params.spring;
-			sim.damping.value = this.params.damping;
-			sim.curlStrength.value = this.params.curlStrength;
-			sim.curlScale.value = this.params.curlScale;
-			sim.curlSpeed.value = this.params.curlSpeed;
-			sim.pointerRadius.value = this.params.pointerRadius;
-			sim.pointerForce.value = this.params.pointerForce;
-			// Guard: no real fluid bound -> force coupling off regardless of the
-			// live param, so the compute shader's inert placeholder texture (see
-			// header note #10) is never meaningfully sampled.
-			sim.coupling.value = this.hasFluid ? this.params.coupling : 0;
-			sim.pointer.value = [localX, localY];
+			sim.spring.value = p.spring;
+			sim.damping.value = p.damping;
+			sim.curlStrength.value = p.curlStrength;
+			sim.curlScale.value = p.curlScale;
+			sim.curlSpeed.value = p.curlSpeed;
+			sim.curlDepth.value = p.curlDepth;
+			sim.pointerRadius.value = p.pointerRadius;
+			sim.pointerForce.value = p.pointerForce;
+			sim.coupling.value = this.hasFluid ? p.coupling : 0;
+			sim.spinGain.value = p.spinGain;
+			sim.spinDecay.value = p.spinDecay;
+			sim.pointer.value = [ptr.texcoordX * cw, ptr.texcoordY * ch];
 			sim.pointerVel.value = Math.min(speed, 8);
-			sim.pointerActive.value = inside ? 1 : 0;
-			sim.planeRect.value = [rect.left, rect.top, rect.width, rect.height];
+			sim.pointerActive.value = falloff > 0 ? 1 : 0;
+			sim.boxHeightPx.value = rect.height;
+			sim.tanHalfFov.value = cam.tanHalfFov;
+			sim.viewProj.value = cam.viewProj;
+			sim.camPos.value = cam.eye;
+			sim.camRight.value = cam.right;
+			sim.camUp.value = cam.up;
+			sim.camForward.value = cam.forward;
 			sim.canvasSize.value = [cw, ch];
 			if (this.hasFluid) {
 				const v = this.fluidScene.sim.velocity;
@@ -933,103 +898,73 @@ export class LogoParticlesScene {
 			}
 		}
 
-		// In-scene tilt (replaces the retired DOM use:tilt; same production
-		// tuning — see src/lib/actions/tilt.js). Pointer-driven target rotation
-		// from localX/localY (already computed above), clamped to maxTilt and
-		// eased toward each frame by tiltEase. Fed into the render uniform's
-		// `tilt` field below instead of a Plane's rotation — see note #11's
-		// Task 2 update.
-		//
-		// GLITCH FIX: the target used to be gated on the boolean `inside`
-		// (localX/localY within ±TILT_MARGIN of the box) while nx/ny were
-		// clamped to the box itself. Those two extents disagreed, so anywhere in
-		// the margin band the target sat at FULL tilt and then stepped straight
-		// to 0 the moment the pointer crossed the invisible ±0.2 line — a
-		// full-magnitude discontinuity that the 0.067 easing then dragged out
-		// over ~half a second, so sweeping the pointer past the logo made the
-		// whole field lurch. tiltRamp() replaces the step with a linear 1->0
-		// falloff across the same margin: the target is now continuous
-		// everywhere, and still exactly 0 outside the margin.
-		const nx = Math.min(Math.max(localX * 2 - 1, -1), 1); // -1..1 across the box
-		const ny = Math.min(Math.max(localY * 2 - 1, -1), 1);
-		const falloff = tiltFalloff(localX, localY);
-		const maxRad = (this.params.maxTilt * Math.PI) / 180;
-		const targetX = ny * maxRad * falloff; // pointer below center tips the top toward viewer
-		const targetY = -nx * maxRad * falloff;
-		this.tiltX += (targetX - this.tiltX) * this.params.tiltEase;
-		this.tiltY += (targetY - this.tiltY) * this.params.tiltEase;
-		// Defensive finite clamp: this is an accumulator (not re-derived from
-		// scratch each frame), so a single non-finite input (e.g. a transient
-		// NaN localX/localY) would otherwise corrupt it FOREVER — easing toward
-		// a finite target never recovers a NaN accumulator. The WGSL side
-		// already degenerates any resulting non-finite NDC position (see
-		// particlesRender.wgsl.js's final range guard), but that only protects
-		// that one frame's draw, not this persistent JS-side state.
-		if (!Number.isFinite(this.tiltX)) this.tiltX = 0;
-		if (!Number.isFinite(this.tiltY)) this.tiltY = 0;
-
-		// [VERIFY-API #12] Lazily compile/update the compute material (no
-		// dispatch, no draw) — safe to call every frame even while suspended.
+		// Lazily compile/update the compute material (no dispatch) — header note #12.
 		this.computePass.onBeforeRenderPass();
-		if (!this.computePass.ready) return; // first async-compile frames: nothing to dispatch/draw yet.
+		if (!this.computePass.ready) return;
+		const particleBuffer = this.particlesComputeBinding.buffer?.GPUBuffer;
+		if (!particleBuffer) return;
 
 		const encoder = this.engine.device.createCommandEncoder({ label: 'logo-particles-frame' });
-
 		if (!this.suspended) {
 			const material = this.computePass.material;
 			const pass = encoder.beginComputePass({ label: 'logo-particles-sim' });
 			pass.setPipeline(material.pipelineEntry.pipeline);
-			for (const bindGroup of material.bindGroups) {
+			for (const bindGroup of material.bindGroups)
 				pass.setBindGroup(bindGroup.index, bindGroup.bindGroup);
-			}
 			pass.dispatchWorkgroups(...material.dispatchSize);
 			pass.end();
 		}
 
-		const u = this._uniformArray;
-		u[0] = rect.left;
-		u[1] = rect.top;
-		u[2] = rect.width;
-		u[3] = rect.height;
-		u[4] = cw;
-		u[5] = ch;
-		u[6] = this.params.size;
-		u[7] = this.params.opacity;
-		u[8] = this._simTime;
-		u[9] = this.params.shimmerSpeed;
-		u[10] = this.params.shimmerIntensity;
-		u[11] = this.params.sizeVariation;
-		u[12] = this.params.glintGain;
-		u[13] = 0; // _pad0
-		u[14] = this.tiltX;
-		u[15] = this.tiltY;
-		u[16] = this.params.tiltDepth;
-		u[17] = 0; // _pad1
-		// u[18]/u[19] are WGSL's implicit padding: `color: vec3f` has align 16,
-		// so after tiltDepth@64/_pad1@68 the next valid offset is 80 (float 20),
-		// NOT 72. Writing the tint at 18 would land it in the padding hole and
-		// render every particle black. Struct ends at 92, rounds to 96 = the
-		// buffer size.
-		const c = this.params.color;
-		u[20] = c.r;
-		u[21] = c.g;
-		u[22] = c.b;
+		const { width: devW, height: devH } = this.engine.getCanvasSize();
+		const p = this.params;
+		packFrame(this._frame, {
+			viewProj: cam.viewProj,
+			mirrorViewProj: multiply(cam.viewProj, mirrorY(this.floorY)),
+			camPos: cam.eye,
+			time: this._simTime,
+			camRight: cam.right,
+			floorY: this.floorY,
+			camUp: cam.up,
+			opacity: p.opacity,
+			albedo: rgb(p.color),
+			roughness: p.roughness,
+			keyDir: p.keyDir,
+			metallic: p.metallic,
+			rimColor: rgb(p.rimColor),
+			iridescence: p.iridescence,
+			targetSize: [devW, devH],
+			flakeSize: p.flakeSize,
+			twinkleShare: p.twinkleShare,
+			glintGain: p.glintGain,
+			fogDensity: p.fogDensity,
+			floorGloss: p.floorGloss,
+			floorFade: p.floorFade,
+			floorBlur: p.floorBlur,
+			shadowStrength: p.shadowStrength,
+			envStrength: p.envStrength,
+			logoHalfWidth: this.logoHalfWidth,
+			fogStart: cam.distance
+		});
 
-		this.particleRenderer.render(encoder, {
-			renderBinding: this.particlesComputeBinding,
-			uniformBytes: u,
-			count: this.params.count
+		this.renderer.render(encoder, {
+			particleBuffer,
+			count: p.count,
+			frame: this._frame,
+			fluidView: (this.hasFluid && this.fluidScene.sim.output?.view) || this.blackView,
+			bloomIntensity: p.bloomIntensity,
+			bloomThreshold: p.bloomThreshold,
+			vignette: p.vignette
 		});
 
 		this.engine.queue.submit([encoder.finish()]);
 	}
 
 	// Dev parity instrument (/dev/fluid-parity): mean CSS-px distance between
-	// each particle and its home. Reads the live storage buffer back; never
-	// called in production.
+	// each grain's projected position and its projected home. Same signature
+	// as the 2D version so baseline numbers compare directly.
 	async measureDisplacementPx({ centerPx, radiusPx }) {
 		const src = this.particlesComputeBinding.buffer?.GPUBuffer;
-		if (!src || this.destroyed) return null;
+		if (!src || this.destroyed || !this.camera) return null;
 		const device = this.engine.device;
 		const read = device.createBuffer({
 			label: 'particles-parity-readback',
@@ -1043,16 +978,16 @@ export class LogoParticlesScene {
 		const f = new Float32Array(read.getMappedRange().slice(0));
 		read.unmap();
 		read.destroy();
-		const rect = this.element.getBoundingClientRect();
-		const n = f.length / 8;
+		const { viewProj, canvas } = this.camera;
+		const n = f.length / 16;
 		let sum = 0;
 		let used = 0;
 		for (let i = 0; i < n; i++) {
-			const o = i * 8;
-			const hx = rect.left + f[o + 4] * rect.width;
-			const hy = rect.top + f[o + 5] * rect.height;
-			if (Math.hypot(hx - centerPx[0], hy - centerPx[1]) > radiusPx) continue;
-			sum += Math.hypot((f[o] - f[o + 4]) * rect.width, (f[o + 1] - f[o + 5]) * rect.height);
+			const o = i * 16;
+			const b = projectToCss(viewProj, [f[o + 8], f[o + 9], f[o + 10]], canvas);
+			if (Math.hypot(b.x - centerPx[0], b.y - centerPx[1]) > radiusPx) continue;
+			const a = projectToCss(viewProj, [f[o], f[o + 1], f[o + 2]], canvas);
+			sum += Math.hypot(a.x - b.x, a.y - b.y);
 			used++;
 		}
 		return used ? sum / used : null;
@@ -1062,45 +997,15 @@ export class LogoParticlesScene {
 		this.destroyed = true;
 		this.unsubFrame();
 		this.unsubResize?.();
-		// The fluid-present case aliases fluidVelocityTexture onto a GPUTexture
-		// owned by FluidSimulation (autoDestroy: false, same as FluidScene's
-		// curtainsTexture — must not destroy someone else's resource here). The
-		// no-fluid placeholder case owns its own 1x1 GPUTexture that nothing else
-		// references, so it must be cleaned up explicitly.
-		//
-		// [Final-review fix] Either way, the gpu-curtains `Texture`/`Sampler`
-		// WRAPPER objects themselves are still registered on the renderer/device
-		// manager (`new Texture()`/`new Sampler()` call `renderer.addTexture(this)`
-		// / push onto `deviceManager.samplers` — Texture.mjs, Sampler.mjs) and are
-		// never auto-removed by `texture.destroy()` when constructed with
-		// `autoDestroy: false` (`Material.destroyTexture()` early-returns on
-		// `!texture.options.autoDestroy` — confirmed against Material.mjs — so
-		// even `compositePlane.remove()`/`computePass.remove()` would NOT
-		// unregister these on their own). Since this scene is destroyed and
-		// recreated on every homepage nav-away/return, leaving them registered
-		// grows `renderer.textures`/`deviceManager.samplers` unboundedly (a slow
-		// leak — the stale wrappers do no per-frame GPU work, but the arrays never
-		// shrink). Unregister all of them explicitly:
-		// - `GPURenderer.removeTexture(texture)` (GPURenderer.mjs) just filters
-		//   `this.textures` by `uuid` — it does NOT touch `texture.texture` (the
-		//   underlying GPUTexture), so this is safe to call unconditionally,
-		//   including the aliased fluid-present/particle-composite cases: we are
-		//   unregistering our own JS wrapper, not the GPUTexture it points at.
-		// - `GPURenderer.removeSampler(sampler)` delegates to
-		//   `GPUDeviceManager.removeSampler(sampler)` (GPUDeviceManager.mjs), which
-		//   likewise just filters `deviceManager.samplers` by `uuid` — no GPU
-		//   resource is touched.
+		// Unregister gpu-curtains wrappers explicitly (autoDestroy: false wrappers
+		// are never removed on their own — see the final-review note in history).
 		if (!this.hasFluid) this.fluidVelocityTexture.texture?.destroy();
 		this.engine.curtains.renderer.removeTexture(this.fluidVelocityTexture);
 		this.engine.curtains.renderer.removeSampler(this.fluidVelocitySampler);
 		this.computePass.remove();
-
-		// particlesCompositeTexture aliases particleRenderer.outputTexture (owned
-		// and destroyed by particleRenderer.destroy() below, or replaced on its
-		// own resize()) — never destroy the aliased native GPUTexture from this
-		// wrapper, only unregister the wrapper itself (same pattern as above).
 		this.compositePlane.remove();
 		this.engine.curtains.renderer.removeTexture(this.particlesCompositeTexture);
-		this.particleRenderer.destroy();
+		this.renderer.destroy();
+		this.blackTexture.destroy();
 	}
 }
