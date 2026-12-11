@@ -1,7 +1,7 @@
 // Pointer-proximity falloff for the hero tilt. Split out of
 // LogoParticlesScene.js (which imports gpu-curtains and so can't be unit
-// tested in node) for the same reason particleRenderer.js exports the pure
-// logoLocalToNdc: this is arithmetic worth pinning with tests.
+// tested in node): this is arithmetic worth pinning with tests. The falloff
+// scales the camera orbit in LogoParticlesScene.
 
 // How far outside the logo box (in logo-local units, where 1 == the box's own
 // width/height) the pointer still tilts the scene.

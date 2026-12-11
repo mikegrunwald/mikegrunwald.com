@@ -557,7 +557,7 @@ export class CarouselScene {
 			const z = this.ringCenter.z - radius * Math.cos(angle);
 			// Defensive: a non-finite position must never reach the GPU
 			// transform — Phase 2's repeated machine-hang incidents trace to
-			// exactly this failure mode (see particlesRender.wgsl.js's clamp).
+			// exactly this failure mode (see the clamp in the former 2D logo renderer, since deleted).
 			// Live scroll and velocity both feed this now, so it is a real guard
 			// rather than a precaution.
 			if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {

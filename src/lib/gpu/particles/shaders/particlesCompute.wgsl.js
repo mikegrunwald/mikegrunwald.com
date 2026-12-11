@@ -1,13 +1,12 @@
 import { COMMON_WGSL } from './common.wgsl.js';
 // Compute-shader particle simulation (spring return-home, damping, curl-noise
-// idle drift). Runs as a gpu-curtains `ComputePass` sharing the SAME storage
-// buffer the render `Plane` reads — see LogoParticlesScene.js header comment
-// for the buffer-sharing mechanism (a `WritableBufferBinding` created here is
-// handed a `BufferBinding` counterpart via the `buffer:` param on the render
-// side, NOT the same binding instance reused verbatim).
-// [Phase 2b update: the render `Plane` and its `BufferBinding` counterpart
-// are REMOVED — the reader is now particleRenderer.js, which binds this
-// WritableBufferBinding's raw GPUBuffer directly as read-only storage. The
+// idle drift). Runs as a gpu-curtains `ComputePass` writing the storage buffer
+// that particles/heroRenderer.js reads (grains.wgsl.js binds this
+// WritableBufferBinding's raw GPUBuffer as read-only storage and pulls
+// per-grain instances in the vertex stage) — see LogoParticlesScene.js header
+// comment for the buffer-sharing mechanism.
+// [Legacy note: the original render `Plane` and its `BufferBinding`
+// counterpart are REMOVED, as is the later 2D sprite renderer. The
 // interleaved layout (now 64 B/particle, see below) is still
 // load-bearing for both sides.]
 //
