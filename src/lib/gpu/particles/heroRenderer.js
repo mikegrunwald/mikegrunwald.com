@@ -3,7 +3,10 @@
 //   1. reflection: mirrored grains -> reflection target (own depth)
 //   2. main: grains (opaque, depth write) then floor (blended, depth test)
 //   3. bloom: prefilter + down/up chain (fluid's shaders via passes.js)
-//   4. finish: main + bloom + vignette -> output (composited by the scene)
+//   4. finish: main + bloom -> AgX + vignette -> output (composited by the scene)
+// Grain pipelines also bind the scene's static per-grain attrib buffer
+// (binding 4: baked ao/shadow/depthFrac from volume.js); the 64 B particle
+// layout and the compute pass are untouched.
 import { GRAINS_WGSL } from './shaders/grains.wgsl.js';
 import { FLOOR_WGSL } from './shaders/floor.wgsl.js';
 import { HERO_FINISH_FRAG } from './shaders/finish.wgsl.js';
@@ -80,7 +83,7 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		finish: createPass(device, {
 			label: 'hero-finish',
 			fragment: HERO_FINISH_FRAG,
-			uniformSize: 16,
+			uniformSize: 32,
 			samplerTypes: ['linear'],
 			targetFormat: COLOR
 		})
@@ -94,7 +97,7 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		up2: new Float32Array(4),
 		up1: new Float32Array(4)
 	};
-	const finishU = new Float32Array(4);
+	const finishU = new Float32Array(8);
 
 	let t = null;
 	let cache = null;
@@ -141,17 +144,24 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		clearPassCaches(passes);
 	}
 
-	function bindGroups(particleBuffer, fluidView) {
-		if (cache && cache.particleBuffer === particleBuffer && cache.fluidView === fluidView)
+	function bindGroups(particleBuffer, attribBuffer, fluidView) {
+		if (
+			cache &&
+			cache.particleBuffer === particleBuffer &&
+			cache.attribBuffer === attribBuffer &&
+			cache.fluidView === fluidView
+		)
 			return cache;
 		const grainEntries = [
 			{ binding: 0, resource: { buffer: frameBuffer } },
 			{ binding: 1, resource: { buffer: particleBuffer } },
 			{ binding: 2, resource: fluidView },
-			{ binding: 3, resource: sampler }
+			{ binding: 3, resource: sampler },
+			{ binding: 4, resource: { buffer: attribBuffer } }
 		];
 		cache = {
 			particleBuffer,
+			attribBuffer,
 			fluidView,
 			grains: device.createBindGroup({
 				layout: grains.getBindGroupLayout(0),
@@ -225,11 +235,22 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 
 	function render(
 		encoder,
-		{ particleBuffer, count, frame, fluidView, bloomIntensity, bloomThreshold, vignette }
+		{
+			particleBuffer,
+			attribBuffer,
+			count,
+			frame,
+			fluidView,
+			bloomIntensity,
+			bloomThreshold,
+			vignette,
+			exposure,
+			saturation
+		}
 	) {
-		if (!t || !particleBuffer || !fluidView) return;
+		if (!t || !particleBuffer || !attribBuffer || !fluidView) return;
 		device.queue.writeBuffer(frameBuffer, 0, frame);
-		const bg = bindGroups(particleBuffer, fluidView);
+		const bg = bindGroups(particleBuffer, attribBuffer, fluidView);
 
 		let pass = encoder.beginRenderPass({
 			label: 'hero-reflection',
@@ -275,6 +296,8 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		finishU[1] = 1 / t.h;
 		finishU[2] = useBloom ? bloomIntensity : 0;
 		finishU[3] = vignette;
+		finishU[4] = Number.isFinite(exposure) ? exposure : 0;
+		finishU[5] = Number.isFinite(saturation) ? saturation : 1;
 		runPass(device, encoder, passes.finish, {
 			target: t.output,
 			uniforms: finishU,

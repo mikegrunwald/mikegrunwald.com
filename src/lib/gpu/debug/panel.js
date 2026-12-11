@@ -239,10 +239,13 @@ export async function maybeCreatePanel({
 		heroMat.addBinding(proxy, 'rimColor', { color: { type: 'float' } });
 		heroMat.addBinding(proxy, 'opacity', { min: 0, max: 1 });
 		heroMat.addBinding(proxy, 'flakeSize', { min: 0.001, max: 0.02 });
+		heroMat.addBinding(proxy, 'keyIntensity', { min: 0, max: 8 });
+		heroMat.addBinding(proxy, 'ambient', { min: 0, max: 2 });
+		heroMat.addBinding(proxy, 'specStrength', { min: 0, max: 1 });
 		heroMat.addBinding(proxy, 'roughness', { min: 0.02, max: 1 });
 		heroMat.addBinding(proxy, 'metallic', { min: 0, max: 1 });
 		heroMat.addBinding(proxy, 'iridescence', { min: 0, max: 1 });
-		heroMat.addBinding(proxy, 'envStrength', { min: 0, max: 3 });
+		heroMat.addBinding(proxy, 'envStrength', { min: 0, max: 1 });
 		heroMat.addBinding(proxy, 'twinkleShare', { min: 0, max: 0.3 });
 		heroMat.addBinding(proxy, 'glintGain', { min: 0, max: 5 });
 		heroMat.addBinding(proxy, 'fogDensity', { min: 0, max: 1 });
@@ -266,6 +269,8 @@ export async function maybeCreatePanel({
 		heroFinish.addBinding(proxy, 'bloomIntensity', { min: 0, max: 2 });
 		heroFinish.addBinding(proxy, 'bloomThreshold', { min: 0, max: 3 });
 		heroFinish.addBinding(proxy, 'vignette', { min: 0, max: 1 });
+		heroFinish.addBinding(proxy, 'exposure', { min: -4, max: 4 });
+		heroFinish.addBinding(proxy, 'saturation', { min: 0, max: 3 });
 
 		// The scene mounts asynchronously after the panel is created (bake +
 		// buffer setup race — see +layout.svelte's syncParticlesScene), so the

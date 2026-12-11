@@ -524,7 +524,7 @@ import {
 	FullscreenPlane
 } from 'gpu-curtains';
 import { bakeLogoImage } from '../particles/bakeLogo.js';
-import { sampleSolidSpawn } from '../particles/spawnSampler.js';
+import { sampleVolumeSpawn } from '../particles/volume.js';
 import { mulberry32 } from '../utils/rng.js';
 import { createBudgetGuard } from '../particles/budgetGuard.js';
 import { tiltFalloff } from '../particles/tiltFalloff.js';
@@ -607,18 +607,23 @@ export class LogoParticlesScene {
 			coupling: 2.0,
 			spinGain: 6.0,
 			spinDecay: 1.5,
-			// Form
-			thickness: 0.06, // construction-time only
+			// Form (depth/bevel construction-time only: baked at spawn)
+			depth: 0.24,
+			bevel: 0.1,
 			flakeSize: 0.004,
-			// Material
+			// Material (linear HDR; defaults put the lit plateau near #33C5F3
+			// after AgX at exposure/saturation below)
+			keyIntensity: 3.0,
+			ambient: 0.3,
+			specStrength: 0.15,
 			roughness: 0.25,
-			metallic: 0.3,
+			metallic: 0.15,
 			iridescence: 0.35,
-			envStrength: 0.8,
+			envStrength: 0.15,
 			twinkleShare: 0.06,
 			glintGain: 2.0,
 			rimColor: { r: 0.55, g: 0.8, b: 1.0 },
-			keyDir: [-0.5, 0.7, 0.6],
+			keyDir: [-0.5, 0.7, 0.6], // upper-left-front; self-shadow is baked for this at spawn
 			fogDensity: 0.12,
 			// Floor
 			floorGloss: 0.55,
@@ -635,13 +640,21 @@ export class LogoParticlesScene {
 			tiltEase: 0.067,
 			// Finish
 			bloomIntensity: isMobile ? 0 : 0.6,
-			bloomThreshold: 0.9,
-			vignette: 0.25
+			bloomThreshold: 1.8, // linear HDR: the lit plateau (~1.4) stays below, highlights bloom
+			vignette: 0.25,
+			exposure: -0.55,
+			saturation: 1.95
 		};
 
 		const count = this.params.count;
 		const rng = mulberry32(seed);
-		const spawn = sampleSolidSpawn(imageData, { count, thickness: this.params.thickness, rng });
+		const spawn = sampleVolumeSpawn(imageData, {
+			count,
+			depth: this.params.depth,
+			bevel: this.params.bevel,
+			keyDir: this.params.keyDir,
+			rng
+		});
 		const homeArr = new Float32Array(count * 4);
 		for (let i = 0; i < count; i++) {
 			homeArr[i * 4] = spawn.pos[i * 4];
@@ -651,7 +664,9 @@ export class LogoParticlesScene {
 		}
 		this.floorY = spawn.bounds.minY - 0.005;
 		this.logoHalfWidth = Math.max(-spawn.bounds.minX, spawn.bounds.maxX);
-		this.halfDepth = this.params.thickness / 2;
+		// floorY/clamp need no depth term: the bevel keeps the xy outline and
+		// the clamp box (±1.5 in z) is far beyond the ±depth/2 body.
+		this.halfDepth = this.params.depth / 2;
 		// Generous box around the logo for the defensive position clamp.
 		this.clampExtent = [this.logoHalfWidth + 1, 1.5, 1.5];
 
@@ -667,6 +682,15 @@ export class LogoParticlesScene {
 				normal: { type: 'array<vec4f>', value: spawn.normal }
 			}
 		});
+
+		// Static per-grain bake (ao, shadow, depthFrac, _), read only by the
+		// grain shader; never touched by the compute pass.
+		this.attribBuffer = engine.device.createBuffer({
+			label: 'hero-grain-attrib',
+			size: spawn.attrib.byteLength,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+		});
+		engine.device.queue.writeBuffer(this.attribBuffer, 0, spawn.attrib);
 
 		// Fluid-velocity coupling texture + sampler — unchanged from the 2D
 		// scene (header notes #9/#10): alias the fluid's velocityShared target,
@@ -959,17 +983,23 @@ export class LogoParticlesScene {
 			shadowStrength: p.shadowStrength,
 			envStrength: p.envStrength,
 			logoHalfWidth: this.logoHalfWidth,
-			fogStart: cam.distance
+			fogStart: cam.distance,
+			keyIntensity: p.keyIntensity,
+			ambient: p.ambient,
+			specStrength: p.specStrength
 		});
 
 		this.renderer.render(encoder, {
 			particleBuffer,
+			attribBuffer: this.attribBuffer,
 			count: p.count,
 			frame: this._frame,
 			fluidView: (this.hasFluid && this.fluidScene.sim.output?.view) || this.blackView,
 			bloomIntensity: p.bloomIntensity,
 			bloomThreshold: p.bloomThreshold,
-			vignette: p.vignette
+			vignette: p.vignette,
+			exposure: p.exposure,
+			saturation: p.saturation
 		});
 
 		this.engine.queue.submit([encoder.finish()]);
@@ -1022,6 +1052,7 @@ export class LogoParticlesScene {
 		this.compositePlane.remove();
 		this.engine.curtains.renderer.removeTexture(this.particlesCompositeTexture);
 		this.renderer.destroy();
+		this.attribBuffer.destroy();
 		this.blackTexture.destroy();
 	}
 }

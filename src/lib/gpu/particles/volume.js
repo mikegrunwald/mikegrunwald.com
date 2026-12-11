@@ -3,7 +3,7 @@
 // h(d) = H * sqrt(1 - (1 - min(d/R, 1))^2), symmetric front/back (|z| <= h),
 // plus per-cell horizon AO and a soft self-shadow march toward the key light.
 // Everything is baked once on a ~256-wide grid; per grain it is bilinear
-// lookups. World units as spawnSampler had them: x = (u - 0.5) * aspect,
+// lookups. World units: x = (u - 0.5) * aspect,
 // y = 0.5 - v (image rows run down, world y up), 1 = image height.
 
 const INF = 1e20;

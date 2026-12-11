@@ -30,9 +30,9 @@ struct Frame {
   envStrength: f32,
   logoHalfWidth: f32,
   fogStart: f32,
-  _pad0: f32,
-  _pad1: f32,
-  _pad2: f32,
+  keyIntensity: f32,
+  ambient: f32,
+  specStrength: f32,
 }`;
 
 export const FRAME_LAYOUT = {
@@ -62,9 +62,9 @@ export const FRAME_LAYOUT = {
 	envStrength: [66, 1],
 	logoHalfWidth: [67, 1],
 	fogStart: [68, 1],
-	_pad0: [69, 1],
-	_pad1: [70, 1],
-	_pad2: [71, 1]
+	keyIntensity: [69, 1],
+	ambient: [70, 1],
+	specStrength: [71, 1]
 };
 
 export const FRAME_UNIFORM_FLOATS = 72;

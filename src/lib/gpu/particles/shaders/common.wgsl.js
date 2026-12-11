@@ -6,4 +6,7 @@ fn safe3(c: vec3f) -> vec3f {
   if (!finite3(c)) { return vec3f(0.0); }
   return max(c, vec3f(0.0));
 }
+// sRGB-ish display value (panel colours, the fluid texture) -> linear for the
+// HDR scene that the finish pass tone-maps with AgX.
+fn toLinear(c: vec3f) -> vec3f { return pow(max(c, vec3f(0.0)), vec3f(2.2)); }
 `;
