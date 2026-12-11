@@ -640,7 +640,7 @@ export class LogoParticlesScene {
 			tiltEase: 0.067,
 			// Finish
 			bloomIntensity: isMobile ? 0 : 0.6,
-			bloomThreshold: 1.8, // linear HDR: the lit plateau (~1.4) stays below, highlights bloom
+			bloomThreshold: 1.8, // linear HDR: plateau peaks ~1.6 (soft knee from 0.9 leaks a little); highlights bloom
 			vignette: 0.25,
 			exposure: -0.55,
 			saturation: 1.95
