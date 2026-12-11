@@ -80,6 +80,14 @@ export function isUsableRect(rect, canvas) {
 	return rect.width > 0 && rect.height > 0 && canvas.width > 0 && canvas.height > 0;
 }
 
+// False once the logo box has scrolled fully out of the viewport (or is
+// zero-size / non-finite): the scene then skips compute + render entirely.
+export function isRectOnScreen(rect, viewportHeight) {
+	const { top, width, height } = rect;
+	if (![top, width, height, viewportHeight].every(Number.isFinite)) return false;
+	return width > 0 && height > 0 && top + height > 0 && top < viewportHeight;
+}
+
 // Rest pose (yaw = pitch = 0): the front face (z = +halfDepth) spans exactly
 // the rect's height, centred on the rect via lens shift. yaw/pitch orbit the
 // eye about the box centre at the same distance.

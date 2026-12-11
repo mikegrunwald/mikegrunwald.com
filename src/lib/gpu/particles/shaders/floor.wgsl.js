@@ -3,7 +3,8 @@ import { COMMON_WGSL } from './common.wgsl.js';
 
 // Glossy floor at y = floorY: planar reflection (sampled at the fragment's
 // own screen position), fluid-tinted gloss, analytic contact shadow, and a
-// distance fade so the fluid backdrop shows through far away.
+// distance fade so the fluid backdrop shows through far away, plus a near
+// fade so it never reaches the camera.
 export const FLOOR_WGSL = /* wgsl */ `
 ${FRAME_STRUCT_WGSL}
 ${COMMON_WGSL}
@@ -55,7 +56,13 @@ fn fsFloor(in: FloorOut) -> @location(0) vec4f {
   let dx = max(abs(in.world.x) - u.logoHalfWidth, 0.0);
   let dz = in.world.z;
   let shadow = exp(-(dx * dx + dz * dz) * 14.0) * u.shadowStrength;
-  let fade = exp(-u.floorFade * max(-in.world.z, 0.0)) * smoothstep(-30.0, -10.0, -abs(in.world.x));
+  // Near fade, scaled by eye distance so it lands at the same screen spot on
+  // any viewport (full to ~0.6, zero by ~1.4 box-heights below the logo base):
+  // the lens-shifted camera would otherwise see near floor under every row
+  // once the logo scrolls up. Factor is 1 at the logo (shadow/reflection).
+  let cz = max(u.camPos.z, 0.5);
+  let nearFade = 1.0 - smoothstep(0.45 * cz, 0.65 * cz, in.world.z);
+  let fade = exp(-u.floorFade * max(-in.world.z, 0.0)) * smoothstep(-30.0, -10.0, -abs(in.world.x)) * nearFade;
 
   let color = safe3((fluid * 0.18 + refl.rgb * gloss) * (1.0 - shadow) * fade);
   let alpha = clamp(0.25 + refl.a * gloss + shadow * 0.6, 0.0, 1.0) * fade;

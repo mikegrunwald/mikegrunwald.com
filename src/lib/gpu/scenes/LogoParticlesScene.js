@@ -529,7 +529,14 @@ import { createBudgetGuard } from '../particles/budgetGuard.js';
 import { tiltFalloff } from '../particles/tiltFalloff.js';
 import { PARTICLES_COMPUTE } from '../particles/shaders/particlesCompute.wgsl.js';
 import { createHeroRenderer } from '../particles/heroRenderer.js';
-import { DEG, fitCamera, mirrorY, multiply, projectToCss } from '../particles/camera.js';
+import {
+	DEG,
+	fitCamera,
+	isRectOnScreen,
+	mirrorY,
+	multiply,
+	projectToCss
+} from '../particles/camera.js';
 import { packFrame, FRAME_UNIFORM_FLOATS } from '../particles/frameUniforms.js';
 
 // Safety valve (2026-07-17): see the header block above this file's imports
@@ -835,6 +842,14 @@ export class LogoParticlesScene {
 		this._prevPtrX = ptr.texcoordX;
 		this._prevPtrY = ptr.texcoordY;
 		const speed = dt > 0 ? Math.hypot(dxT, dyT) / dt : 0;
+
+		// Logo scrolled out of view: no compute, no render. Hide the composite
+		// too, since its texture aliases the renderer output (else the last
+		// frame stays on screen). _lastFrameTime/_prevPtr above keep ticking, so
+		// resuming takes a normal dt and pointer delta, not a catch-up step.
+		const onScreen = isRectOnScreen(rect, ch);
+		if (this.compositePlane.visible !== onScreen) this.compositePlane.visible = onScreen;
+		if (!onScreen) return;
 
 		// Orbit toward the pointer with the old tilt's continuous falloff.
 		const nx = Math.min(Math.max(localX * 2 - 1, -1), 1);
