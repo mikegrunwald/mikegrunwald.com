@@ -36,8 +36,8 @@
 		   over-constrained: on a narrow viewport the max-width clamped the width
 		   while the height stayed pinned at 88dvh, producing a 96vw x 88dvh box
 		   that violated `aspect-ratio` outright and stretched the logo tall.
-		   Taking the min of "as wide as the viewport allows" and "as wide as an
-		   88dvh-tall logo would be" keeps the box inside both limits while
+		   Taking the min of "as wide as the viewport allows" and "as wide as a
+		   64dvh-tall logo would be" keeps the box inside both limits while
 		   `aspect-ratio` derives the height, so it fills whichever axis runs out
 		   first and never distorts. */
 		--logo-aspect: 1.153594844873037;

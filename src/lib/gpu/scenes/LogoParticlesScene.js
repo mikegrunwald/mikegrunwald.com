@@ -506,10 +506,11 @@
 //    tracking regression, not a faithful translation of the old behavior.
 //    So: the rect probe, pointer/tilt math, and the render-uniform fill +
 //    `particleRenderer.render()` call all keep running every frame even while
-//    `suspended` (cheap — one draw call, matches the ORIGINAL degrade intent
-//    of "stop the expensive part, keep rendering"); only the compute
-//    dispatch (the actual per-particle spring/curl/pointer/fluid pass — the
-//    expensive part the guard exists to shed) is skipped while `suspended`.
+//    `suspended`; only the compute dispatch (the per-particle spring/curl/
+//    pointer/fluid pass) is skipped while `suspended`. Degrade therefore
+//    pauses compute only: the render cost (two instanced grain passes —
+//    reflection + main — plus the floor and bloom) remains and is now the
+//    heavier part of the frame.
 //    `computePass.active` is no longer toggled/consulted anywhere (dead in
 //    the old code path now that `autoRender: false` means curtains' own scene
 //    walk never looks at it, and our manual dispatch gates on `this.suspended`
