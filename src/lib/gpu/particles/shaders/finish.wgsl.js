@@ -1,22 +1,64 @@
-// Fullscreen finish: scene + bloom (additive, keeps the scene's alpha so the
-// glow adds over the fluid) + vignette. Runs through fluid/passes.js
-// createPass, whose shared vertex reads `uniforms.texelSize`.
+// Fullscreen finish: linear HDR scene + bloom -> AgX tone map (+ exposure,
+// post-AgX saturation lift) -> vignette. The scene is premultiplied, so the
+// covered part is unpremultiplied, tone-mapped and re-premultiplied; the
+// bloom outside the silhouette (alpha ~0) is added linearly, as the glow over
+// the fluid always was: tone-mapping it would lift faint tails into a haze.
+// The canvas is non-sRGB (bgra8unorm), so AgX's display-encoded output goes
+// out as-is. Runs through fluid/passes.js createPass, whose shared vertex
+// reads `uniforms.texelSize`.
 export const HERO_FINISH_FRAG = /* wgsl */ `
 struct Uniforms {
   texelSize: vec2f,
   bloomIntensity: f32,
   vignette: f32,
+  exposure: f32,
+  saturation: f32,
+  _pad: vec2f,
 };
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var sceneTex: texture_2d<f32>;
 @group(0) @binding(2) var bloomTex: texture_2d<f32>;
 @group(0) @binding(3) var linearSampler: sampler;
 
+// Minimal AgX (Benjamin Wrensch's fit of the Blender AgX base contrast curve,
+// inset/outset matrices; column-major like GLSL mat3).
+fn agxCurve(x: vec3f) -> vec3f {
+  let x2 = x * x;
+  let x4 = x2 * x2;
+  return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+}
+
+fn agx(c: vec3f) -> vec3f {
+  let inset = mat3x3f(
+    0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+    0.0784335999999992, 0.878468636469772, 0.0784336,
+    0.0792237451477643, 0.0791661274605434, 0.879142973793104
+  );
+  let outset = mat3x3f(
+    1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+    -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+    -0.0990297440797205, -0.0989611768448433, 1.15107367264116
+  );
+  let minEv = -12.47393;
+  let maxEv = 4.026069;
+  var v = inset * max(c, vec3f(1e-10));
+  v = (clamp(log2(v), vec3f(minEv), vec3f(maxEv)) - minEv) / (maxEv - minEv);
+  v = outset * agxCurve(v);
+  let luma = dot(v, vec3f(0.2126, 0.7152, 0.0722));
+  return clamp(luma + uniforms.saturation * (v - luma), vec3f(0.0), vec3f(1.0));
+}
+
 @fragment
 fn fsMain(in: VSOut) -> @location(0) vec4f {
   let s = textureSample(sceneTex, linearSampler, in.vUv);
   let b = textureSample(bloomTex, linearSampler, in.vUv).rgb * uniforms.bloomIntensity;
+  let gain = exp2(uniforms.exposure);
+  let a = clamp(s.a, 0.0, 1.0);
+  var rgb = (1.0 - a) * b * gain;
+  if (a > 1e-4) {
+    rgb += a * agx((s.rgb / a + b) * gain);
+  }
   let v = 1.0 - uniforms.vignette * smoothstep(0.35, 1.0, length(in.vUv - vec2f(0.5)) * 1.3);
-  return vec4f((s.rgb + b) * v, s.a);
+  return vec4f(rgb * v, s.a);
 }
 `;
