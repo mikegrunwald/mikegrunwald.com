@@ -1024,6 +1024,40 @@ export class LogoParticlesScene {
 		this.engine.queue.submit([encoder.finish()]);
 	}
 
+	// Dev parity instrument (/dev/fluid-parity): mean CSS-px distance between
+	// each particle and its home. Reads the live storage buffer back; never
+	// called in production.
+	async measureDisplacementPx({ centerPx, radiusPx }) {
+		const src = this.particlesComputeBinding.buffer?.GPUBuffer;
+		if (!src || this.destroyed) return null;
+		const device = this.engine.device;
+		const read = device.createBuffer({
+			label: 'particles-parity-readback',
+			size: src.size,
+			usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+		});
+		const encoder = device.createCommandEncoder({ label: 'particles-parity-readback' });
+		encoder.copyBufferToBuffer(src, 0, read, 0, src.size);
+		device.queue.submit([encoder.finish()]);
+		await read.mapAsync(GPUMapMode.READ);
+		const f = new Float32Array(read.getMappedRange().slice(0));
+		read.unmap();
+		read.destroy();
+		const rect = this.element.getBoundingClientRect();
+		const n = f.length / 8;
+		let sum = 0;
+		let used = 0;
+		for (let i = 0; i < n; i++) {
+			const o = i * 8;
+			const hx = rect.left + f[o + 4] * rect.width;
+			const hy = rect.top + f[o + 5] * rect.height;
+			if (Math.hypot(hx - centerPx[0], hy - centerPx[1]) > radiusPx) continue;
+			sum += Math.hypot((f[o] - f[o + 4]) * rect.width, (f[o + 1] - f[o + 5]) * rect.height);
+			used++;
+		}
+		return used ? sum / used : null;
+	}
+
 	destroy() {
 		this.destroyed = true;
 		this.unsubFrame();

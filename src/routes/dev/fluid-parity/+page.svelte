@@ -6,6 +6,7 @@
 	import { maybeCreatePanel } from '$lib/gpu/debug/panel.js';
 	import { LogoParticlesScene } from '$lib/gpu/scenes/LogoParticlesScene.js';
 	import { CarouselScene } from '$lib/gpu/scenes/CarouselScene.js';
+	import { bakeLogoImage } from '$lib/gpu/particles/bakeLogo.js';
 
 	// Hardcoded fixture for isolated Task 3 verification — same shape Task 1's
 	// selectFeaturedTeasers() produces ({ slug, title, subtitle, teaserUrl,
@@ -51,6 +52,57 @@
 	// Set (non-null) by the debug panel's grading override scrubber; while set,
 	// the real range input below is ignored and this value drives scene grading.
 	let progressOverride = null;
+	let parity = $state(null);
+	const PARITY_RADIUS_PX = 80;
+
+	// Box-local uv of the filled pixel nearest the box centre in the OLD
+	// smoke-masked bake (default bakeLogoImage() args). The solid bake fills
+	// a superset of these pixels, so both scenes have grains here.
+	async function paritySplatUv() {
+		const img = await bakeLogoImage();
+		let best = null;
+		for (let y = 0; y < img.height; y++) {
+			for (let x = 0; x < img.width; x++) {
+				if (img.data[(y * img.width + x) * 4 + 3] <= 32) continue;
+				const d = Math.hypot(x - img.width / 2, y - img.height / 2);
+				if (!best || d < best.d) best = { d, u: (x + 0.5) / img.width, v: (y + 0.5) / img.height };
+			}
+		}
+		return best;
+	}
+
+	// Fixed synthetic splat on that pixel; samples local grain displacement
+	// for 4 s. Keep the mouse still while it runs.
+	async function runParitySplat() {
+		if (!logoScene || !scene) return;
+		parity = { running: true };
+		const { u, v } = await paritySplatUv();
+		const box = logoHost.getBoundingClientRect();
+		const centerPx = [box.left + u * box.width, box.top + v * box.height];
+		// Same mapping the scene uses: viewport CSS px / input canvas size.
+		const size = engine.input.getSize();
+		const opts = { centerPx, radiusPx: PARITY_RADIUS_PX };
+		const baseline = await logoScene.measureDisplacementPx(opts);
+		scene.sim.splat(centerPx[0] / size.width, centerPx[1] / size.height, 600, 0, {
+			r: 0,
+			g: 0,
+			b: 0
+		});
+		const samples = [];
+		const t0 = performance.now();
+		while (performance.now() - t0 < 4000) {
+			await new Promise((r) => setTimeout(r, 50));
+			samples.push({ t: performance.now() - t0, d: await logoScene.measureDisplacementPx(opts) });
+		}
+		const peak = samples.reduce((a, s) => (s.d > a.d ? s : a), samples[0]);
+		const settled = samples.find((s) => s.t > peak.t && s.d < baseline + 1);
+		parity = {
+			baseline: +baseline.toFixed(2),
+			peakPx: +peak.d.toFixed(2),
+			settleMs: settled ? Math.round(settled.t) : null,
+			centerPx: centerPx.map(Math.round)
+		};
+	}
 
 	function forceProgress(p) {
 		progressOverride = p;
@@ -165,6 +217,10 @@
 			<canvas bind:this={newCanvas}></canvas>
 			<div class="logo-host" data-gpu-logo bind:this={logoHost}></div>
 		</div>
+	</div>
+	<div class="pane">
+		<button onclick={runParitySplat}>Parity splat</button>
+		<pre>{JSON.stringify(parity)}</pre>
 	</div>
 	<div class="pane">
 		<h2>Carousel ring (static scaffold, Task 3 — no scroll/velocity yet)</h2>
