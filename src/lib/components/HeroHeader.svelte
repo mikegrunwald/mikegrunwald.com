@@ -41,9 +41,13 @@
 		   `aspect-ratio` derives the height, so it fills whichever axis runs out
 		   first and never distorts. */
 		--logo-aspect: 1.153594844873037;
-		--logo-max-height: 88dvh;
+		--logo-max-height: 64dvh;
 		--logo-max-width: 96vw;
 		--logo-width: min(var(--logo-max-width), var(--logo-max-height) * var(--logo-aspect));
+		/* Lifts the logo so the bottom of the viewport holds the GPU hero's
+		   floor + reflection. Applied identically to `.display::before` and
+		   `.logo-box` so the CSS fallback and the GPU logo stay aligned. */
+		--logo-shift: -8dvh;
 	}
 
 	.logo-wrapper {
@@ -79,6 +83,7 @@
 			   on `.hero`. Width-driven; `aspect-ratio` derives the height. */
 			width: var(--logo-width);
 			aspect-ratio: var(--logo-aspect);
+			transform: translateY(var(--logo-shift));
 			background-image: url('/images/logo.svg');
 			background-position: center;
 			background-size: 80%;
@@ -136,6 +141,7 @@
 		   non-1.1536 shape and distort the particle logo. */
 		width: var(--logo-width);
 		aspect-ratio: var(--logo-aspect);
+		transform: translateY(var(--logo-shift));
 		pointer-events: none;
 	}
 </style>
