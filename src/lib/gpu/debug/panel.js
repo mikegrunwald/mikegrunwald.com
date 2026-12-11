@@ -255,7 +255,7 @@ export async function maybeCreatePanel({
 
 		const heroCam = pane.addFolder({ title: 'Hero: Camera', expanded: false });
 		heroCam.addBinding(proxy, 'fov', { min: 15, max: 60 });
-		heroCam.addBinding(proxy, 'pitch', { min: -5, max: 20 });
+		heroCam.addBinding(proxy, 'pitch', { min: 0, max: 20 });
 		heroCam.addBinding(proxy, 'orbitYaw', { min: 0, max: 20 });
 		heroCam.addBinding(proxy, 'orbitPitch', { min: 0, max: 15 });
 		heroCam.addBinding(proxy, 'driftAmount', { min: 0, max: 5 });
