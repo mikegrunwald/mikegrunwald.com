@@ -2,6 +2,7 @@
 //   box aspect-ratio: 1.153594844873037 / 1
 //   background: logo.svg, size 80%, centered
 //   mask: pop-smoke.webp, size 100%, centered
+// maskUrl: null skips the smoke mask (solid logo — the 3D hero).
 const BOX_ASPECT = 1.153594844873037;
 
 function loadImage(url) {
@@ -31,7 +32,10 @@ export async function bakeLogoImage({
 	if (typeof document === 'undefined') {
 		throw new Error('bakeLogoImage is browser-only');
 	}
-	const [logo, mask] = await Promise.all([loadImage(logoUrl), loadImage(maskUrl)]);
+	const [logo, mask] = await Promise.all([
+		loadImage(logoUrl),
+		maskUrl ? loadImage(maskUrl) : Promise.resolve(null)
+	]);
 
 	const w = size;
 	const h = Math.round(size / BOX_ASPECT);
@@ -40,9 +44,11 @@ export async function bakeLogoImage({
 	canvas.height = h;
 	const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-	// Mask first, then keep logo only where mask has alpha (source-in).
-	drawCentered(ctx, mask, w, h, 1.0);
-	ctx.globalCompositeOperation = 'source-in';
+	if (mask) {
+		// Mask first, then keep logo only where mask has alpha (source-in).
+		drawCentered(ctx, mask, w, h, 1.0);
+		ctx.globalCompositeOperation = 'source-in';
+	}
 	drawCentered(ctx, logo, w, h, 0.8);
 
 	return ctx.getImageData(0, 0, w, h);
