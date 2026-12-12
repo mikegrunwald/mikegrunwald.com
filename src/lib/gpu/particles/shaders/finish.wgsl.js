@@ -2,6 +2,9 @@
 // AgX tone map (+ exposure, post-AgX saturation lift) -> chromatic aberration
 // -> vignette. Halation is the bloom chain's wide part (b2 after up2) as a
 // warm red glow: its luminance, not its colour, so cyan sources still halate.
+// It is added only outside the silhouette (the linear (1 - a) part): inside,
+// the plateau's soft-knee bloom leak would lift red ~0.03 after AgX and the
+// saturation lift, pulling brand cyan toward pastel.
 // CA is radial and comes after re-premultiply, so the whole tone-mapped
 // colour is evaluated at three uvs (R out, G centre, B in); alpha stays the
 // centre's, so fringes add light on the transparent background, never a dark
@@ -64,11 +67,10 @@ const HALATION_TINT = vec3f(1.0, 0.32, 0.12);
 fn shade(uv: vec2f) -> vec4f {
   let s = textureSampleLevel(sceneTex, linearSampler, uv, 0.0);
   let halo = dot(textureSampleLevel(haloTex, linearSampler, uv, 0.0).rgb, vec3f(0.2126, 0.7152, 0.0722));
-  let b = textureSampleLevel(bloomTex, linearSampler, uv, 0.0).rgb * uniforms.bloomIntensity
-    + HALATION_TINT * halo * uniforms.halation;
+  let b = textureSampleLevel(bloomTex, linearSampler, uv, 0.0).rgb * uniforms.bloomIntensity;
   let gain = exp2(uniforms.exposure);
   let a = clamp(s.a, 0.0, 1.0);
-  var rgb = (1.0 - a) * b * gain;
+  var rgb = (1.0 - a) * (b + HALATION_TINT * halo * uniforms.halation) * gain;
   if (a > 1e-4) {
     rgb += a * agx((s.rgb / a + b) * gain);
   }

@@ -13,8 +13,13 @@ import { COMMON_WGSL } from './common.wgsl.js';
 //             so a tap's colour and CoC always agree. Alpha is averaged too.
 //   composite (full res): sharp scene -> gathered layer by the pixel's CoC.
 // CoC math mirrors particles/lens.js (linearDepth, cocPx; packDof fills the
-// uniform). shortcut: a blurred bead in front of an in-focus logo pixel stays
-// sharp-edged there (that pixel's CoC is 0); a foreground layer pass would fix it.
+// uniform). shortcut: a bead thrown toward the camera over the in-focus logo
+// is NOT blurred at all (its logo neighbours are sharp taps and CoC-0 pixels,
+// so it gathers only itself and its spill is dropped); over the transparent
+// background it comes back dimmed and speckled (24 sparse taps over a ~2 px
+// bead). Upgrade if thrown-bead bokeh matters: a separate near-field layer
+// (premultiplied, max-filtered CoC) composited over the result, plus a 1/coc^2
+// tap weight.
 const DOF_COMMON = /* wgsl */ `
 struct Uniforms {
   texelSize: vec2f,
