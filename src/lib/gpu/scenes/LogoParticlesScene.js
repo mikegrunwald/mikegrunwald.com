@@ -615,9 +615,9 @@ export class LogoParticlesScene {
 			scatter: 0.55, // F-scaled throw along a per-grain random direction
 			scatterZ: 0.8, // F-scaled throw in depth (front toward camera, back away)
 			introHold: 0.5, // s the scattered start holds before gathering
-			introDuration: 2.8, // s for the grains to gather into the logo
-			introSpread: 1.05, // scatter extent, × the visible view (applies on replay/reload)
-			introDrift: 4, // extra curl drift while scattered (× curlStrength)
+			introDuration: 0.2, // s for the grains to gather into the logo
+			introSpread: 1.3, // scatter extent, × the visible view (applies on replay/reload)
+			introDrift: 4.3, // extra curl drift while scattered (× curlStrength)
 			follow: 1.0, // spring relaxes while a grain is moving (low-passed speed), so it rides the fluid before returning
 			spinGain: 6.0,
 			spinDecay: 1.5,
