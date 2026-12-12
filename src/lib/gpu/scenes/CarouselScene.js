@@ -55,6 +55,8 @@
 //    callback.
 //
 // 3. `mesh.position.set(x, y, z)` / `mesh.lookAt(target)`.
+//    (layout() now sets the rotation directly instead, so teasers can tilt: see
+//    inertia.js. The facing convention below still holds at yaw 0.)
 //    - `position` is a real `Vec3` with a `.set(x, y=x, z=x)` method
 //      (dist/esm/math/Vec3.mjs:85), wired to mark the model matrix dirty via
 //      `this.position.onChange(() => this.applyPosition())`
@@ -118,7 +120,13 @@
 //      (the ProjectedMesh) and `.distance`.
 
 import { Mesh, PlaneGeometry, MediaTexture, Sampler, Raycaster, Vec3 } from 'gpu-curtains';
-import { CAROUSEL_VERTEX, CAROUSEL_FRAGMENT } from '../carousel/shaders/carousel.wgsl.js';
+import {
+	CAROUSEL_VERTEX,
+	CAROUSEL_FRAGMENT,
+	CAROUSEL_MIRROR_VERTEX,
+	CAROUSEL_MIRROR_FRAGMENT
+} from '../carousel/shaders/carousel.wgsl.js';
+import { inertiaTarget, stepSpring, teaserPose, mirrorPose } from '../carousel/inertia.js';
 import { computeQuadGeometry } from '../carousel/quadGeometry.js';
 import { videoCorners } from '../carousel/planeProjection.js';
 import { composeRotation } from '../carousel/scrollModel.js';
@@ -139,6 +147,8 @@ const HOVER_SCALE = 1.08;
 // slower than the 12 the glow alone used, because a scale change reads as
 // jumpy at a rate the glow got away with.
 const HOVER_EASE_RATE = 8;
+
+const DEG = Math.PI / 180;
 
 // easeOutCubic — the settle curve for the staggered slide-in. Decelerating so
 // each plane arrives softly at its ring position rather than sliding in at a
@@ -164,6 +174,8 @@ export class CarouselScene {
 		this.preRoll = 0;
 		this.rotation = 0; // Task 4
 		this.velocitySmoothed = 0; // Task 5
+		// Signed spin inertia (1 = full speed), driving lift and tilt. See inertia.js.
+		this.inertia = { s: 0, v: 0 };
 		// Counts down after a runway wrap, during which incoming velocity samples
 		// are ignored so the last good value carries through the seam.
 		this._holdVelocityFrames = 0;
@@ -286,6 +298,23 @@ export class CarouselScene {
 			velocitySmoothing: 3, // per-second lerp rate, Task 5
 			maxVelocityBoost: 2.28,
 
+			// --- Spin inertia and floor reflection ---
+			// The floor sits this far below a resting teaser. World units.
+			floorGap: 0.06,
+			// Lift (world units) and tilt (degrees) at full speed: lean is sideways into
+			// the spin, swing throws the base outward.
+			inertiaLift: 0.35,
+			inertiaLean: 6,
+			inertiaSwing: 8,
+			// Spring behind all three. Damping is a ratio: below 1 overshoots on stop.
+			inertiaStiffness: 40,
+			inertiaDamping: 0.6,
+			// Reflection opacity at the floor, fade per teaser height, and blur radius
+			// per world unit of height above the floor.
+			reflectionStrength: 0.8,
+			reflectionFalloff: 1.5,
+			reflectionBlur: 0.04,
+
 			// --- Staggered slide-in entrance ---
 			// When the section activates, the planes no longer pop in all at once;
 			// each slides in from the left and fades up, one after the next, ordered
@@ -383,6 +412,33 @@ export class CarouselScene {
 		return source;
 	}
 
+	// Uniforms shared by a teaser and its reflection. A fresh object per call,
+	// because each mesh owns its values.
+	surfaceUniforms(geo) {
+		return {
+			// Half-extents in world units, measured from the plane
+			// centre. quadHalf converts uv into plane-local world
+			// coordinates; videoHalf is where the video actually sits
+			// inside that quad.
+			quadHalf: { type: 'vec2f', value: [geo.quadHalfX, geo.quadHalfY] },
+			videoHalf: { type: 'vec2f', value: [geo.videoHalfX, geo.videoHalfY] },
+			cornerRadius: { type: 'f32', value: this.params.cornerRadius },
+			borderWidth: { type: 'f32', value: this.params.borderWidth },
+			glowRadius: { type: 'f32', value: this.params.glowRadius },
+			glowInset: { type: 'f32', value: this.params.glowInset },
+			glowStrength: { type: 'f32', value: this.params.glowStrength },
+			hover: { type: 'f32', value: 0 },
+			gradientEdge: { type: 'f32', value: this.params.gradientEdge },
+			gradientMid: { type: 'f32', value: this.params.gradientMid },
+			// Staggered slide-in weight (0..1), multiplied into the shader's
+			// output alpha. Born fully revealed when the ring is already
+			// active (a resize rebuilds planes mid-view — see below — and it
+			// must NOT replay the intro), otherwise 0 so setActive can play
+			// the cascade from a clean transparent start.
+			reveal: { type: 'f32', value: this.active ? 1 : 0 }
+		};
+	}
+
 	createPlane(planeIndex, teaserIndex) {
 		const source = this.teasers[teaserIndex];
 		const geo = computeQuadGeometry(this.params);
@@ -402,28 +458,7 @@ export class CarouselScene {
 			},
 			uniforms: {
 				params: {
-					struct: {
-						// Half-extents in world units, measured from the plane
-						// centre. quadHalf converts uv into plane-local world
-						// coordinates; videoHalf is where the video actually sits
-						// inside that quad.
-						quadHalf: { type: 'vec2f', value: [geo.quadHalfX, geo.quadHalfY] },
-						videoHalf: { type: 'vec2f', value: [geo.videoHalfX, geo.videoHalfY] },
-						cornerRadius: { type: 'f32', value: this.params.cornerRadius },
-						borderWidth: { type: 'f32', value: this.params.borderWidth },
-						glowRadius: { type: 'f32', value: this.params.glowRadius },
-						glowInset: { type: 'f32', value: this.params.glowInset },
-						glowStrength: { type: 'f32', value: this.params.glowStrength },
-						hover: { type: 'f32', value: 0 },
-						gradientEdge: { type: 'f32', value: this.params.gradientEdge },
-						gradientMid: { type: 'f32', value: this.params.gradientMid },
-						// Staggered slide-in weight (0..1), multiplied into the shader's
-						// output alpha. Born fully revealed when the ring is already
-						// active (a resize rebuilds planes mid-view — see below — and it
-						// must NOT replay the intro), otherwise 0 so setActive can play
-						// the cascade from a clean transparent start.
-						reveal: { type: 'f32', value: this.active ? 1 : 0 }
-					}
+					struct: this.surfaceUniforms(geo)
 				}
 			},
 			// The SAME MediaTexture and Sampler instances every other plane
@@ -444,8 +479,40 @@ export class CarouselScene {
 		// engine is hidden, since update() (and therefore layout) does not run.
 		mesh.visible = this.active;
 
+		// Yaw first, then tilt. Setting `rotation` uses this order from now on.
+		mesh.quaternion.setAxisOrder('YXZ');
+
+		// The floor reflection: same video, posed each frame in layout(). Kept out of
+		// `this.meshes`, so it is never hovered or clicked.
+		const mirror = new Mesh(this.engine.curtains, {
+			label: `carousel-mirror-${planeIndex}`,
+			geometry: new PlaneGeometry(),
+			transparent: true,
+			shaders: {
+				vertex: { code: CAROUSEL_MIRROR_VERTEX },
+				fragment: { code: CAROUSEL_MIRROR_FRAGMENT }
+			},
+			uniforms: {
+				params: {
+					struct: {
+						...this.surfaceUniforms(geo),
+						floorY: { type: 'f32', value: 0 },
+						reflectionStrength: { type: 'f32', value: this.params.reflectionStrength },
+						reflectionFalloff: { type: 'f32', value: this.params.reflectionFalloff },
+						reflectionBlur: { type: 'f32', value: this.params.reflectionBlur }
+					}
+				}
+			},
+			textures: [source.texture],
+			samplers: [source.sampler]
+		});
+		mirror.scale.set(geo.meshScaleX, geo.meshScaleY, 1);
+		mirror.visible = this.active;
+		mirror.quaternion.setAxisOrder('YXZ');
+
 		return {
 			mesh,
+			mirror,
 			index: planeIndex,
 			teaserIndex,
 			// Eased 0..1 hover weight driving the scale and glow. Stepping it
@@ -498,7 +565,10 @@ export class CarouselScene {
 		// because this is the only place the plane set changes.
 		this.meshes = next.map((item) => item.mesh);
 
-		for (const item of previous) item.mesh.remove();
+		for (const item of previous) {
+			item.mesh.remove();
+			item.mirror.remove();
+		}
 
 		// Plane indices just changed meaning, so any hover state is stale.
 		if (this.hoveredIndex != null) {
@@ -538,6 +608,8 @@ export class CarouselScene {
 		// that the plane count follows the viewport, for a value that is identical
 		// every time.
 		const geo = computeQuadGeometry(this.params);
+		const p = this.params;
+		const floorY = this.ringCenter.y - geo.videoHalfY - p.floorGap;
 		for (const item of this.items) {
 			// `n` rather than the item's own captured `count`, so the angular
 			// spacing and the radius above are always derived from the same
@@ -552,29 +624,6 @@ export class CarouselScene {
 			const eT = eDur > 0 ? (this._entranceClock - item.entranceDelay) / eDur : 1;
 			item.entranceWeight = easeOutCubic(Math.max(0, Math.min(1, eT)));
 			const slideX = (item.entranceWeight - 1) * this.params.entranceSlide;
-			const x = this.ringCenter.x + radius * Math.sin(angle) + slideX;
-			const y = this.ringCenter.y;
-			const z = this.ringCenter.z - radius * Math.cos(angle);
-			// Defensive: a non-finite position must never reach the GPU
-			// transform — Phase 2's repeated machine-hang incidents trace to
-			// exactly this failure mode (see the clamp in the former 2D logo renderer, since deleted).
-			// Live scroll and velocity both feed this now, so it is a real guard
-			// rather than a precaution.
-			if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-				item.mesh.visible = false;
-				continue;
-			}
-			// Visibility is gated by `this.active` (set by setActive, driven by
-			// ScrollTrigger's onEnter/onLeave — Task 4), not hardcoded true:
-			// this runs every frame via update(), so a hardcoded true here would
-			// fight setActive(false)'s own `mesh.visible = false` on the very
-			// next frame.
-			item.mesh.visible = this.active && !this._suppressed.has(item.teaserIndex);
-			item.mesh.position.set(x, y, z);
-			// Scale is re-applied every frame from params, so the debug panel's
-			// planeWidth/planeHeight/glowPad sliders stay live. Hover is folded in
-			// here rather than written from a second place, so the two can't fight.
-			//
 			// Ease the hover weight FIRST, then derive scale from it. A hard
 			// `index === hoveredIndex ? HOVER_SCALE : 1` snapped the plane between
 			// two sizes in a single frame and read as a glitch. The glow rides the
@@ -584,26 +633,72 @@ export class CarouselScene {
 			const hoverRate = 1 - Math.exp(-HOVER_EASE_RATE * dt);
 			item.hoverWeight += (hoverTarget - item.hoverWeight) * hoverRate;
 			const hoverScale = 1 + (HOVER_SCALE - 1) * item.hoverWeight;
-			item.mesh.scale.set(geo.meshScaleX * hoverScale, geo.meshScaleY * hoverScale, 1);
-			// The uniforms stay UNSCALED by hover: hover grows the whole plane via
-			// mesh.scale, and the shader works in the plane's own local space, so
-			// scaling these too would double-apply the hover and shrink the video
-			// inside its own quad.
-			const u = item.mesh.uniforms.params;
-			u.quadHalf.value = [geo.quadHalfX, geo.quadHalfY];
-			u.videoHalf.value = [geo.videoHalfX, geo.videoHalfY];
-			u.cornerRadius.value = this.params.cornerRadius;
-			u.borderWidth.value = this.params.borderWidth;
-			u.glowRadius.value = this.params.glowRadius;
-			u.glowInset.value = this.params.glowInset;
-			u.glowStrength.value = this.params.glowStrength;
-			u.hover.value = item.hoverWeight * this.params.hoverGlowBoost;
-			u.gradientEdge.value = this.params.gradientEdge;
-			u.gradientMid.value = this.params.gradientMid;
-			u.reveal.value = item.entranceWeight;
-			// [VERIFY-API #3] orients the plane's video-facing (+Z-normal) side
-			// toward the camera — see header note #3.
-			item.mesh.lookAt(camera.position);
+			const x = this.ringCenter.x + radius * Math.sin(angle) + slideX;
+			const z = this.ringCenter.z - radius * Math.cos(angle);
+			// Face the viewer by yaw alone. lookAt() would undo the tilt and pitch
+			// lifted teasers back toward the camera.
+			const yaw = Math.atan2(camera.position.x - x, camera.position.z - z);
+			const pose = teaserPose({
+				s: this.inertia.s,
+				hoverScale,
+				halfW: geo.videoHalfX,
+				halfH: geo.videoHalfY,
+				floorY,
+				floorGap: p.floorGap,
+				lift: p.inertiaLift,
+				lean: p.inertiaLean * DEG,
+				swing: p.inertiaSwing * DEG
+			});
+			// Defensive: a non-finite position must never reach the GPU
+			// transform — Phase 2's repeated machine-hang incidents trace to
+			// exactly this failure mode (see the clamp in the former 2D logo renderer, since deleted).
+			// Live scroll and velocity both feed this now, so it is a real guard
+			// rather than a precaution.
+			if (![x, z, yaw, pose.y, pose.pitch, pose.roll].every(Number.isFinite)) {
+				item.mesh.visible = false;
+				item.mirror.visible = false;
+				continue;
+			}
+			// Visibility is gated by `this.active` (set by setActive, driven by
+			// ScrollTrigger's onEnter/onLeave — Task 4), not hardcoded true:
+			// this runs every frame via update(), so a hardcoded true here would
+			// fight setActive(false)'s own `mesh.visible = false` on the very
+			// next frame.
+			const visible = this.active && !this._suppressed.has(item.teaserIndex);
+			const poses = [
+				[item.mesh, pose],
+				[item.mirror, mirrorPose(pose, floorY)]
+			];
+			for (const [mesh, { y, pitch, roll }] of poses) {
+				mesh.visible = visible;
+				mesh.position.set(x, y, z);
+				mesh.rotation.set(pitch, yaw, roll);
+				// Scale is re-applied every frame from params, so the debug panel's
+				// planeWidth/planeHeight/glowPad sliders stay live. Hover is folded in
+				// here rather than written from a second place, so the two can't fight.
+				mesh.scale.set(geo.meshScaleX * hoverScale, geo.meshScaleY * hoverScale, 1);
+				// The uniforms stay UNSCALED by hover: hover grows the whole plane via
+				// mesh.scale, and the shader works in the plane's own local space, so
+				// scaling these too would double-apply the hover and shrink the video
+				// inside its own quad.
+				const u = mesh.uniforms.params;
+				u.quadHalf.value = [geo.quadHalfX, geo.quadHalfY];
+				u.videoHalf.value = [geo.videoHalfX, geo.videoHalfY];
+				u.cornerRadius.value = p.cornerRadius;
+				u.borderWidth.value = p.borderWidth;
+				u.glowRadius.value = p.glowRadius;
+				u.glowInset.value = p.glowInset;
+				u.glowStrength.value = p.glowStrength;
+				u.hover.value = item.hoverWeight * p.hoverGlowBoost;
+				u.gradientEdge.value = p.gradientEdge;
+				u.gradientMid.value = p.gradientMid;
+				u.reveal.value = item.entranceWeight;
+			}
+			const m = item.mirror.uniforms.params;
+			m.floorY.value = floorY;
+			m.reflectionStrength.value = p.reflectionStrength;
+			m.reflectionFalloff.value = p.reflectionFalloff / (2 * geo.videoHalfY);
+			m.reflectionBlur.value = p.reflectionBlur;
 		}
 	}
 
@@ -856,6 +951,7 @@ export class CarouselScene {
 			// `this.active` so a mid-transition frame can't desync mesh
 			// visibility from the active flag.
 			item.mesh.visible = isActive;
+			item.mirror.visible = isActive;
 		}
 		// Leaving the section pauses everything; entering hands playback back to
 		// updatePlayback, which decides per teaser from the ring's rotation.
@@ -932,6 +1028,19 @@ export class CarouselScene {
 		const rate = 1 - Math.exp(-this.params.velocitySmoothing * dt);
 		this.velocitySmoothed += (target - this.velocitySmoothed) * rate;
 
+		// Reads the same held `_targetVelocity` as the push above, so a runway wrap
+		// cannot jolt it.
+		this.inertia = stepSpring(this.inertia, {
+			target: inertiaTarget({
+				velocity: this._targetVelocity,
+				velocityGain: this.params.velocityGain,
+				maxVelocityBoost: this.params.maxVelocityBoost
+			}),
+			stiffness: this.params.inertiaStiffness,
+			damping: this.params.inertiaDamping,
+			dt
+		});
+
 		// Advance the entrance clock only while active. Frozen when inactive so the
 		// cascade always starts from 0 on the NEXT activation (setActive resets it
 		// too — this just stops it drifting forward while the ring is offscreen).
@@ -982,6 +1091,7 @@ export class CarouselScene {
 			// each plane owned its own: every plane must go before any texture can
 			// be considered unreferenced, which is exactly what this loop does.
 			item.mesh.remove();
+			item.mirror.remove();
 		}
 		this.items = [];
 		this.meshes = [];

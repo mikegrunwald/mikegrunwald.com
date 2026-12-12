@@ -362,6 +362,16 @@ export async function maybeCreatePanel({
 		carousel.addBinding(proxy, 'velocityGain', { min: 0, max: 3 });
 		carousel.addBinding(proxy, 'velocitySmoothing', { min: 0.5, max: 20 });
 		carousel.addBinding(proxy, 'maxVelocityBoost', { min: 0, max: 5 });
+		// Spin inertia and floor reflection. See CarouselScene.params for units.
+		carousel.addBinding(proxy, 'floorGap', { min: 0, max: 0.5, step: 0.005 });
+		carousel.addBinding(proxy, 'inertiaLift', { min: 0, max: 1.5, step: 0.01 });
+		carousel.addBinding(proxy, 'inertiaLean', { min: -20, max: 20, step: 0.5 });
+		carousel.addBinding(proxy, 'inertiaSwing', { min: -20, max: 30, step: 0.5 });
+		carousel.addBinding(proxy, 'inertiaStiffness', { min: 5, max: 150, step: 1 });
+		carousel.addBinding(proxy, 'inertiaDamping', { min: 0.1, max: 1.5, step: 0.05 });
+		carousel.addBinding(proxy, 'reflectionStrength', { min: 0, max: 2, step: 0.01 });
+		carousel.addBinding(proxy, 'reflectionFalloff', { min: 0, max: 10, step: 0.1 });
+		carousel.addBinding(proxy, 'reflectionBlur', { min: 0, max: 0.2, step: 0.005 });
 		// Staggered slide-in entrance. Seconds between consecutive planes, seconds
 		// per plane's slide, and the world-unit leftward offset it slides from.
 		carousel.addBinding(proxy, 'entranceStagger', { min: 0, max: 0.5, step: 0.01 });
