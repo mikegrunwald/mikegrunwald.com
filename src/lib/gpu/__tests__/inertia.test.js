@@ -30,16 +30,19 @@ describe('stepSpring', () => {
 		expect(state.s).toBeCloseTo(0, 4);
 	});
 
-	it('glides further past the end of a faster spin', () => {
-		// A ring trailing the scroll at a steady speed, when the scroll stops dead.
-		const glide = (speed) => {
-			const lag = (2 * 0.65 * speed) / Math.sqrt(12);
-			const opts = { target: 0, stiffness: 12, damping: 0.65 };
-			const { state, seen } = run({ s: -lag, v: speed }, opts, 6);
-			expect(state.s).toBeCloseTo(0, 3);
-			return Math.max(...seen);
-		};
-		expect(glide(6)).toBeGreaterThan(glide(2) * 2.5);
+	it('slides to a stop without ever reversing, at the ring defaults', () => {
+		for (const dt of [1 / 120, 1 / 60, 0.033]) {
+			let state = { s: 0, v: 0 };
+			let scroll = 0;
+			let slowest = 0;
+			for (let time = 0; time < 12; time += dt) {
+				if (time < 0.5) scroll += 8 * dt; // a hard flick that stops dead
+				state = stepSpring(state, { target: scroll, stiffness: 8, damping: 1.3, dt });
+				slowest = Math.min(slowest, state.v);
+			}
+			expect(slowest).toBeGreaterThan(-1e-6);
+			expect(state.s).toBeCloseTo(scroll, 3);
+		}
 	});
 
 	it('does not overshoot when critically damped', () => {

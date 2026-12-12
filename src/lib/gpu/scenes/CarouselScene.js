@@ -304,9 +304,10 @@ export class CarouselScene {
 			inertiaTurn: 14,
 			inertiaSwing: 5,
 			// Spring pulling the ring toward the scroll. Lower stiffness is a heavier
-			// ring that glides further. Damping is a ratio: below 1 swings past and back.
+			// ring. Damping is a ratio: 1 or more slides to a stop, longer the higher it
+			// is; below 1 the ring swings past and reverses.
 			inertiaStiffness: 8,
-			inertiaDamping: 0.7,
+			inertiaDamping: 1.3,
 			// Ring speed (radians per second) that counts as fast.
 			inertiaFullSpeed: 2.5,
 			// Reflection opacity at the floor, fade per teaser height, and blur radius

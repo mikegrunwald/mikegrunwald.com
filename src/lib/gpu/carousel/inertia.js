@@ -12,8 +12,8 @@ export function wholeTurns(delta) {
 }
 
 // One step of a damped spring. `damping` is the damping RATIO: below 1 it
-// overshoots, which is what gives the ring weight when it stops. A non-finite
-// result keeps the old state, because a NaN here could never recover.
+// overshoots and comes back, at 1 or above it only ever slides to a stop. A
+// non-finite result keeps the old state, because a NaN here could never recover.
 export function stepSpring({ s, v }, { target, stiffness, damping, dt }) {
 	const accel = stiffness * (target - s) - 2 * damping * Math.sqrt(stiffness) * v;
 	const nextV = v + accel * dt;
