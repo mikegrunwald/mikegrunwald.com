@@ -776,64 +776,50 @@ export class CarouselScene {
 		return index === -1 ? null : index;
 	}
 
-	// World -> screen (CSS px) rect of a plane's VIDEO area, for the page
-	// transition to start its overlay from. Returns { x, y, width, height,
-	// radiusPx } with x/y the CENTRE, or null if any projected component is
-	// non-finite.
+	// Screen positions (CSS px) of a teaser's four VIDEO corners, ordered top-left,
+	// top-right, bottom-right, bottom-left, for the page transition to start from.
+	// Null if any corner is non-finite or behind the camera.
 	//
-	// Projects the video's corners, not the plane's: the quad is padded by
-	// glowPad so the shader can draw an outer glow, so PlaneGeometry's -1..1
-	// corners are the padding's outer edge (see planeProjection.js).
-	//
-	// Uses renderer.boundingRect — CSS px, the same rect setFromMouse reads, so
-	// the hit test and this rect stay in one coordinate space. NOT
-	// getCanvasSize(), which is device px (Phase 2 note #16). boundingRect is
-	// viewport-relative, which is exactly what a position: fixed overlay wants.
-	projectVideoRect(mesh) {
-		if (!mesh) return null;
+	// Projects the video's corners, not the plane's, which include glow padding
+	// (see planeProjection.js). Uses renderer.boundingRect, the same CSS-px,
+	// viewport-relative rect as the hit test; getCanvasSize() is device px.
+	projectVideoCorners(mesh) {
 		const camera = this.engine.curtains.renderer.camera;
 		const bounds = this.engine.curtains.renderer.boundingRect;
 		if (!bounds?.width || !bounds?.height) return null;
-		const geo = computeQuadGeometry(this.params);
-		const corners = videoCorners({
-			videoHalfX: geo.videoHalfX,
-			videoHalfY: geo.videoHalfY,
-			quadHalfX: geo.quadHalfX,
-			quadHalfY: geo.quadHalfY
-		});
+		const [bl, br, tl, tr] = videoCorners(computeQuadGeometry(this.params));
+		const corners = [];
+		for (const [cx, cy] of [tl, tr, br, bl]) {
+			const v = this._projScratch.set(cx, cy, 0);
+			v.applyMat4(mesh.worldMatrix).applyMat4(camera.viewMatrix);
+			// The camera looks down -Z. Past the near plane a point would project
+			// mirrored through the viewer.
+			if (!(v.z < -camera.near)) return null;
+			v.applyMat4(camera.projectionMatrix);
+			const x = bounds.left + (v.x * 0.5 + 0.5) * bounds.width;
+			const y = bounds.top + (0.5 - v.y * 0.5) * bounds.height;
+			if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+			corners.push([x, y]);
+		}
+		return corners;
+	}
 
-		let minX = Infinity;
-		let minY = Infinity;
-		let maxX = -Infinity;
-		let maxY = -Infinity;
-		for (const [cx, cy] of corners) {
-			this._projScratch.set(cx, cy, 0);
-			this._projScratch.applyMat4(mesh.worldMatrix).project(camera);
-			const ndc = this._projScratch;
-			if (!Number.isFinite(ndc.x) || !Number.isFinite(ndc.y)) return null;
-			const sx = bounds.left + (ndc.x * 0.5 + 0.5) * bounds.width;
-			const sy = bounds.top + (0.5 - ndc.y * 0.5) * bounds.height;
-			if (sx < minX) minX = sx;
-			if (sx > maxX) maxX = sx;
-			if (sy < minY) minY = sy;
-			if (sy > maxY) maxY = sy;
+	// Hands a teaser's <video> to the page transition: playback gating and
+	// destroy() leave it alone from here. Started if gating had it paused.
+	releaseVideo(teaserIndex) {
+		const source = this.teasers[teaserIndex];
+		if (!source) return;
+		source.released = true;
+		source.texture.sources[0]?.source?.play?.().catch(() => {});
+	}
+
+	// Takes it back when the navigation did not happen.
+	reclaimVideo() {
+		for (const source of this.teasers) {
+			if (!source.released) continue;
+			source.released = false;
+			source.playing = true; // releaseVideo started it; gating re-pauses if due
 		}
-		const width = maxX - minX;
-		const height = maxY - minY;
-		if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-			return null;
-		}
-		// World-unit corner radius as a fraction of the video's world width,
-		// applied to the measured pixel width. Keeps the overlay's corners
-		// matching the shader's at whatever size the plane happens to be.
-		const radiusPx = (this.params.cornerRadius / (this.params.planeWidth || 1)) * width;
-		return {
-			x: (minX + maxX) / 2,
-			y: (minY + maxY) / 2,
-			width,
-			height,
-			radiusPx: Number.isFinite(radiusPx) ? radiusPx : 0
-		};
 	}
 
 	// Hides a single teaser's planes by index, for the page transition: the
@@ -894,21 +880,31 @@ export class CarouselScene {
 		const item = this.items[index];
 		const source = this.teasers[item.teaserIndex];
 		const video = source.texture.sources[0]?.source;
-		// Everything the transition needs, gathered while the plane still
-		// exists. currentTime may be 0 or the video may be paused — playback is
-		// gated to the visible arc, so a teaser at the edge of that window is
-		// legitimately not running. Pass it anyway; continuity matters least
-		// exactly when it is unavailable.
+		const { params } = this;
+		const geo = computeQuadGeometry(params);
+		// Everything the overlay needs to look like this teaser on its first frame,
+		// as fractions of the video's own size.
 		this.onNavigate?.({
 			href: source.teaser.href,
 			slug: source.teaser.slug,
-			srcUrl: source.teaser.teaserUrl,
-			currentTime: Number.isFinite(video?.currentTime) ? video.currentTime : 0,
-			rect: this.projectVideoRect(item.mesh),
-			// The live element, handed over so the transition can paint the frames
-			// already decoded here instead of starting a second decoder that will
-			// not have a frame until after the zoom has finished.
-			video: video ?? null
+			teaserIndex: item.teaserIndex,
+			video: video ?? null,
+			corners: this.projectVideoCorners(item.mesh),
+			look: {
+				radiusX: params.cornerRadius / params.planeWidth,
+				radiusY: params.cornerRadius / params.planeHeight,
+				glow: params.glowRadius / params.planeWidth,
+				glowAlpha: Math.min(
+					1,
+					params.glowStrength * (1 + item.hoverWeight * params.hoverGlowBoost)
+				),
+				// The shader's darkening runs across the padded quad, so the video's own
+				// edge is slightly lighter than gradientEdge.
+				edge:
+					params.gradientMid +
+					(params.gradientEdge - params.gradientMid) * (geo.videoHalfY / geo.quadHalfY),
+				mid: params.gradientMid
+			}
 		});
 	}
 
@@ -961,7 +957,7 @@ export class CarouselScene {
 	}
 
 	setSourcePlaying(source, shouldPlay) {
-		if (source.playing === shouldPlay) return;
+		if (source.released || source.playing === shouldPlay) return;
 		const video = source.texture.sources[0]?.source;
 		if (!video) return; // not loaded yet — a later frame picks it up
 		source.playing = shouldPlay;
@@ -1072,6 +1068,7 @@ export class CarouselScene {
 		// decoding frames in the background. Done per SOURCE rather than per
 		// plane now that several planes can share one video.
 		for (const source of this.teasers) {
+			if (source.released) continue; // the page transition owns this one now
 			source.texture.sources[0]?.source?.pause?.();
 			source.playing = false;
 		}

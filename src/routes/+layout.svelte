@@ -8,7 +8,7 @@
 	import { gsap } from 'gsap/dist/gsap';
 	import CursorDot from '$lib/components/CursorDot.svelte';
 	import FloatingMenu from '$lib/components/FloatingMenu.svelte';
-	import { beforeNavigate, afterNavigate, goto } from '$app/navigation';
+	import { beforeNavigate, afterNavigate, goto, preloadData } from '$app/navigation';
 	import { page } from '$app/state';
 	import { createEngine } from '$lib/gpu/engine.js';
 	import { FluidScene } from '$lib/gpu/scenes/FluidScene.js';
@@ -19,12 +19,15 @@
 	import { ArchiveRevealScene } from '$lib/gpu/scenes/ArchiveRevealScene.js';
 	import { shouldLoopRunway, wrapScrollPosition } from '$lib/gpu/carousel/scrollModel.js';
 	import TransitionVideo from '$lib/components/TransitionVideo.svelte';
-	import { setHandoff } from '$lib/transitionHandoff.js';
+	import { setHandoff, clearHandoff } from '$lib/transitionHandoff.js';
 	import { trackClick, trackPageView } from '$lib/track';
 
 	gsap.registerPlugin(ScrollTrigger, SplitText);
 
 	beforeNavigate((nav) => {
+		// Any navigation other than the transition's own abandons it.
+		if (transition && nav.to?.url.pathname.replace(/\/$/, '') !== transition.href) endTransition();
+
 		// Only the homepage carries a position worth restoring — it is the only
 		// route with the carousel.
 		if (nav.from?.url?.pathname === '/') {
@@ -96,95 +99,68 @@
 	// would create a second source of truth that could disagree.
 	let homeScrollY = null;
 
-	// The in-flight zoom overlay's payload, or null. Holding the whole payload
-	// rather than a boolean keeps the component's props in one place.
-	let transition = $state(null);
-	// Set when the zoom animation completes. The overlay is NOT dismissed here —
-	// it waits for the detail page's own video too, so the arrival has no black
-	// frame. See onTransitionArrived.
-	let transitionArrived = $state(false);
-	// Set when the detail page's header video reports it has data.
-	let headerReady = false;
-	let transitionTimeout;
-	let transitionCleanup;
+	// The in-flight zoom's payload from CarouselScene.handleClick, or null. Raw,
+	// because it holds a live <video>.
+	let transition = $state.raw(null);
 	let menuHomeResetCleanup;
 
-	// Starts the zoom. Falls back to a plain goto when there is no usable rect —
-	// which happens if the plane projected to something degenerate, e.g. a
-	// zero-sized canvas. A missing transition is fine; a NaN one is not.
+	// Carousel click -> detail page, as one continuous video:
+	//   1. zoom the clicked teaser's live video over the still-running homepage
+	//   2. only once it covers the screen, swap pages underneath it
+	//   3. ProjectHeader takes that same <video>, and the overlay lifts off it
+	// Nothing here is on a timer. A slow route just holds on the playing video.
 	function startTransition(payload) {
-		// GA click-through for the featured-work carousel. Fired here, before the
-		// rect/no-rect branch, so both the animated zoom and the plain-goto
-		// fallback are counted — and once per navigation, not per render path.
-		// payload carries only the slug; resolve the authored title from the
-		// teaser data so the event label is the readable project name, not a slug.
+		if (transition) return;
+
+		// GA click-through for the featured-work carousel. Fired before the
+		// zoom/no-zoom branch so both are counted, once per navigation. The payload
+		// carries only the slug, so resolve the authored title for the event label.
 		const teaser = (page.data.teasers ?? []).find((t) => t.slug === payload.slug);
 		trackClick('featured_work_click', 'Featured Work', teaser?.title ?? payload.slug);
 
-		// Without a rect there is nowhere to start from, and without the carousel's
-		// live video element there is nothing to paint — a fresh <video> cannot
-		// decode a frame inside the 450ms zoom. Either way a plain navigation is
-		// better than an empty box expanding across the screen.
-		if (!payload?.rect || !payload?.video) {
+		// Nowhere to start from, or nothing to show: navigate plainly.
+		if (!payload.corners || !(payload.video?.readyState >= 2)) {
 			goto(payload.href);
 			return;
 		}
-		setHandoff({
-			slug: payload.slug,
-			currentTime: payload.currentTime,
-			srcUrl: payload.srcUrl
-		});
-		// Hide the clicked teaser's planes so they cannot show through the
-		// overlay mid-zoom.
-		carouselScene?.suppressTeaser(
-			carouselScene.teasers.findIndex((s) => s.teaser.slug === payload.slug)
-		);
-		transitionArrived = false;
-		headerReady = false;
+
+		// goto() reuses this result. A failure surfaces there.
+		preloadData(payload.href).catch(() => {});
+		carouselScene?.releaseVideo(payload.teaserIndex);
+		// The overlay replaces this teaser, which would otherwise show around it.
+		carouselScene?.suppressTeaser(payload.teaserIndex);
 		transition = payload;
-		// Announced explicitly rather than letting the detail page infer it from
-		// the handoff record: setHandoff() refuses records with a non-finite
-		// currentTime or missing srcUrl, but the overlay still goes up in those
-		// cases, so absence of a record does NOT mean absence of a transition.
 		window.dispatchEvent(new CustomEvent('project-transition-started'));
-		// Navigate IN PARALLEL with the animation so SvelteKit loads route data
-		// while the zoom plays. The detail page mounting underneath the overlay
-		// mid-zoom is the point, not a glitch.
-		goto(payload.href);
-		// Safety valve: if the detail page's video never reports data — failed
-		// load, missing media, decode error — the overlay must not sit over the
-		// page forever.
-		clearTimeout(transitionTimeout);
-		transitionTimeout = setTimeout(dismissTransition, 450 + 600);
 	}
 
-	// The zoom finishing and the detail video becoming ready race each other, in
-	// either order. The overlay leaves only once BOTH have happened: dismissing
-	// on the animation alone risks a black frame, and dismissing on the video
-	// alone would cut the zoom short.
-	function onTransitionArrived() {
-		// Ignore a late arrival for an overlay that has already gone. Dismissing
-		// unmounts TransitionVideo, whose cleanup cancels the animation, which
-		// rejects `finished` — and that rejection path also calls onArrived.
-		// Without this guard the flag is left true after dismissal, so the next
-		// stray project-header-ready would act on a transition that no longer
-		// exists.
-		if (!transition) return;
-		transitionArrived = true;
-		if (headerReady) dismissTransition();
+	async function onTransitionArrived() {
+		const current = transition;
+		if (!current) return;
+		setHandoff({ slug: current.slug, video: current.video });
+		try {
+			// Settles after the detail page has mounted, so ProjectHeader has the
+			// video by now. Two frames let it paint.
+			await goto(current.href);
+			await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+		} catch {
+			// Cancelled or superseded. Lift the overlay either way.
+		}
+		if (transition === current) endTransition();
 	}
 
-	function dismissTransition() {
-		clearTimeout(transitionTimeout);
+	function endTransition() {
+		const { video } = transition;
 		transition = null;
-		transitionArrived = false;
-		headerReady = false;
-		carouselScene?.clearSuppressed();
-		// The mirror of `project-header-ready`, which ProjectHeader dispatches up
-		// to us. The detail page's heading entrance has to start HERE rather than
-		// on its own mount: on a carousel arrival the overlay covers the page
-		// while it mounts, so a mount-triggered animation would play out of sight
-		// and be over by the time the overlay lifts.
+		clearHandoff();
+		if (carouselScene) {
+			// Still on the homepage: put the teaser back.
+			carouselScene.reclaimVideo();
+			carouselScene.clearSuppressed();
+		} else if (!video.isConnected) {
+			video.pause(); // no header took it, e.g. the route was an error page
+		}
+		// The detail page's heading entrance waits for this, so it does not play
+		// out of sight under the overlay.
 		window.dispatchEvent(new CustomEvent('project-transition-dismissed'));
 	}
 
@@ -542,15 +518,6 @@
 			destroyArchiveScene();
 		});
 
-		// ProjectHeader dispatches this once its header video has data, which is
-		// the moment the overlay can be removed without a black frame.
-		const onHeaderReady = () => {
-			headerReady = true;
-			if (transitionArrived) dismissTransition();
-		};
-		window.addEventListener('project-header-ready', onHeaderReady);
-		transitionCleanup = () => window.removeEventListener('project-header-ready', onHeaderReady);
-
 		fluidScene = new FluidScene({ engine });
 		grainPass = createGrainPass({ engine });
 		unsubGrainResize = engine.onResize(() => {
@@ -605,17 +572,9 @@
 					return carouselScene;
 				}
 			};
-			// The overlay is real DOM, but its lifecycle — and the two-way wait
-			// before dismissal — is not otherwise observable from a page probe.
 			window.__transition = {
 				get active() {
 					return !!transition;
-				},
-				get arrived() {
-					return transitionArrived;
-				},
-				get headerReady() {
-					return headerReady;
 				},
 				// The homepage scroll position held for the return trip. Exposed
 				// because the pane cannot scroll (Lenis owns it under root: true
@@ -640,11 +599,8 @@
 		if (typeof window !== 'undefined') window.removeEventListener('resize', syncCanvasSize);
 		unsubGrainResize?.();
 		unsubDeviceLost?.();
-		// Both are only ever set inside onMount, so they are undefined during the
-		// prerender pass and the optional calls are the guard.
-		transitionCleanup?.();
+		// Only ever set inside onMount, so undefined during the prerender pass.
 		menuHomeResetCleanup?.();
-		clearTimeout(transitionTimeout);
 		debugPanel?.destroy();
 		grainPass?.destroy();
 		logoScene?.destroy();
@@ -670,8 +626,8 @@
 	{#if transition}
 		<TransitionVideo
 			sourceVideo={transition.video}
-			rect={transition.rect}
-			radiusPx={transition.rect.radiusPx}
+			corners={transition.corners}
+			look={transition.look}
 			onArrived={onTransitionArrived}
 		/>
 	{/if}

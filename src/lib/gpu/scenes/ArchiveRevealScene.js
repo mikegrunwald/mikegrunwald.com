@@ -306,7 +306,7 @@ export class ArchiveRevealScene {
 	setPointer(clientX, clientY) {
 		if (this.destroyed) return;
 		// boundingRect is CSS px (same space as clientX/Y), unlike getCanvasSize
-		// which is device px — see CarouselScene projectVideoRect note.
+		// which is device px — see CarouselScene projectVideoCorners note.
 		const rect = this.renderer.boundingRect;
 		const w = rect?.width || 1;
 		const h = rect?.height || 1;
