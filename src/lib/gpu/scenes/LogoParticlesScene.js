@@ -1008,7 +1008,10 @@ export class LogoParticlesScene {
 			this.introStart === null
 				? !this.introDone
 				: this._simTime - this.introStart < QUALITY_INTRO_SKIP_S;
-		if (this.qualityGovernor?.sample(rawFrameMs, !onScreen || introSpike))
+		// Frame time capped by GPU time: slow only if the GPU is actually the
+		// bottleneck, not when vsync paces the page below 60 Hz.
+		const govMs = Math.min(rawFrameMs, this._gpuMs ?? rawFrameMs);
+		if (this.qualityGovernor?.sample(govMs, !onScreen || introSpike))
 			this.setQualityLevel(this.qualityGovernor.level);
 		if (!onScreen) return;
 
@@ -1176,6 +1179,13 @@ export class LogoParticlesScene {
 		});
 
 		this.engine.queue.submit([encoder.finish()]);
+		// GPU busy time for the quality governor: submit -> work done. Unlike
+		// frame time it doesn't grow on a 30 Hz-capped display (low-power mode),
+		// which would otherwise walk the ladder to the bottom for nothing.
+		const submitted = performance.now();
+		this.engine.queue.onSubmittedWorkDone().then(() => {
+			this._gpuMs = performance.now() - submitted;
+		});
 	}
 
 	// Dev parity instrument (/dev/fluid-parity): mean CSS-px distance between
