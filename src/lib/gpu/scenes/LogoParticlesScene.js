@@ -616,6 +616,8 @@ export class LogoParticlesScene {
 			scatterZ: 0.8, // F-scaled throw in depth (front toward camera, back away)
 			introHold: 0.5, // s the scattered start holds before gathering
 			introDuration: 2.8, // s for the grains to gather into the logo
+			introSpread: 1.05, // scatter extent, × the visible view (applies on replay/reload)
+			introDrift: 4, // extra curl drift while scattered (× curlStrength)
 			follow: 1.0, // spring relaxes while a grain is moving (low-passed speed), so it rides the fluid before returning
 			spinGain: 6.0,
 			spinDecay: 1.5,
@@ -694,24 +696,10 @@ export class LogoParticlesScene {
 		// motion starts them home.
 		this.introStart = null;
 		this.introDone = prefersReducedMotion();
-		let startPos = spawn.pos;
-		if (!this.introDone) {
-			// shortcut: view extent approximated from the box-fit camera at rest
-			// (box = 88% of the viewport height, FOV 30°); good enough for a scatter.
-			const halfH0 = 0.5 / 0.88;
-			const camDist = halfH0 / Math.tan((this.params.fov * DEG) / 2);
-			const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
-			startPos = new Float32Array(spawn.pos);
-			for (let i = 0; i < count; i++) {
-				const z = -1.2 + rng() * 1.7;
-				const halfH = (halfH0 * (camDist - z)) / camDist;
-				startPos[i * 4] = (rng() * 2 - 1) * halfH * aspect * 1.05;
-				// Uniform above the floor (clamping would pile grains in a band on it).
-				const yMin = this.floorY + 0.01;
-				startPos[i * 4 + 1] = yMin + rng() * (halfH * 1.05 - yMin);
-				startPos[i * 4 + 2] = z;
-			}
-		}
+		this._spawnPos = spawn.pos;
+		this._homeArr = homeArr;
+		this._normalArr = spawn.normal;
+		const startPos = this.introDone ? spawn.pos : this.scatterPositions(rng);
 		// floorY/clamp need no depth term: the bevel keeps the xy outline and
 		// the clamp box is far beyond the ±depth/2 body.
 		this.halfDepth = this.params.depth / 2;
@@ -882,6 +870,44 @@ export class LogoParticlesScene {
 		this.unsubFrame = engine.onFrame(() => this.update());
 	}
 
+	// Scattered intro start: grains spread over the visible view in depth,
+	// above the floor; seeds (w) are kept from the spawn.
+	scatterPositions(rng) {
+		// shortcut: view extent approximated from the box-fit camera at rest
+		// (box = 88% of the viewport height); good enough for a scatter.
+		const spread = this.params.introSpread;
+		const halfH0 = 0.5 / 0.88;
+		const camDist = halfH0 / Math.tan((this.params.fov * DEG) / 2);
+		const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
+		const yMin = this.floorY + 0.01;
+		const out = new Float32Array(this._spawnPos);
+		for (let i = 0; i < out.length / 4; i++) {
+			const z = -1.2 + rng() * 1.7;
+			const halfH = (halfH0 * (camDist - z)) / camDist;
+			out[i * 4] = (rng() * 2 - 1) * halfH * aspect * spread;
+			// Uniform above the floor (clamping would pile grains in a band on it).
+			out[i * 4 + 1] = yMin + rng() * Math.max(halfH * spread - yMin, 0);
+			out[i * 4 + 2] = z;
+		}
+		return out;
+	}
+
+	// Debug panel: re-scatter every grain and play the gather again.
+	replayIntro() {
+		if (this.destroyed) return;
+		const pos = this.scatterPositions(Math.random);
+		const n = pos.length / 4;
+		const data = new Float32Array(n * 16); // pos, vel (0), home, normal per grain
+		for (let i = 0; i < n; i++) {
+			data.set(pos.subarray(i * 4, i * 4 + 4), i * 16);
+			data.set(this._homeArr.subarray(i * 4, i * 4 + 4), i * 16 + 8);
+			data.set(this._normalArr.subarray(i * 4, i * 4 + 4), i * 16 + 12);
+		}
+		this.engine.device.queue.writeBuffer(this.particlesComputeBinding.buffer.GPUBuffer, 0, data);
+		this.introStart = null;
+		this.introDone = false;
+	}
+
 	update() {
 		if (this.destroyed || this.engine.hidden) return;
 
@@ -980,7 +1006,7 @@ export class LogoParticlesScene {
 			sim.spring.value = p.spring * g;
 			sim.reach.value = 1 + 9 * (1 - g);
 			sim.damping.value = p.damping;
-			sim.curlStrength.value = p.curlStrength * (1 + 4 * (1 - g));
+			sim.curlStrength.value = p.curlStrength * (1 + p.introDrift * (1 - g));
 			sim.curlScale.value = p.curlScale;
 			sim.curlSpeed.value = p.curlSpeed;
 			sim.curlDepth.value = p.curlDepth;

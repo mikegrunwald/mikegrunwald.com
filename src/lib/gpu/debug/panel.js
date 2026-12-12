@@ -237,6 +237,13 @@ export async function maybeCreatePanel({
 		heroSim.addBinding(proxy, 'spinGain', { min: 0, max: 30 });
 		heroSim.addBinding(proxy, 'spinDecay', { min: 0, max: 10 });
 
+		const heroIntro = pane.addFolder({ title: 'Hero: Intro', expanded: false });
+		heroIntro.addBinding(proxy, 'introHold', { min: 0, max: 3 });
+		heroIntro.addBinding(proxy, 'introDuration', { min: 0.2, max: 8 });
+		heroIntro.addBinding(proxy, 'introSpread', { min: 0.2, max: 2 });
+		heroIntro.addBinding(proxy, 'introDrift', { min: 0, max: 20 });
+		heroIntro.addButton({ title: 'Replay intro' }).on('click', () => getLogoScene()?.replayIntro());
+
 		const heroMat = pane.addFolder({ title: 'Hero: Material', expanded: false });
 		heroMat.addBinding(proxy, 'color', { color: { type: 'float' } });
 		heroMat.addBinding(proxy, 'rimColor', { color: { type: 'float' } });
