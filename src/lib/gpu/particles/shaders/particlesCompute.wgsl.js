@@ -46,7 +46,7 @@ import { COMMON_WGSL } from './common.wgsl.js';
 //
 // sim uniform struct (3D hero): dt, time, spring, damping, curl*, pointer*, coupling,
 // boxHeightPx, spin*, tanHalfFov, viewProj, camPos/Right/Up/Forward, canvasSize
-// (CSS px), fluidTexel, clampExtent, scatter, scatterZ, follow, floorY — see
+// (CSS px), fluidTexel, clampExtent, scatter, scatterZ, follow, reach, floorY — see
 // LogoParticlesScene.js.
 //
 // [VERIFY-API] `fluidVelocity`/`fluidSampler` bindings — declared via the
@@ -201,8 +201,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   // (radius 1 box height, 0.6 in depth so beads never reach the lens).
   // Past 0.7 the outward part of its velocity is bled off, all of it by the
   // rim. Per-grain bounds have no shared plane, so thrown grains no longer
-  // pool on the clamp box walls whatever the fluid does.
-  let off = (pos - home) * vec3f(1.0, 1.0, 1.0 / 0.6);
+  // pool on the clamp box walls whatever the fluid does. sim.reach scales the
+  // ellipsoid: 1 normally, large during the gather intro so the scattered
+  // start isn't snapped back to the logo.
+  let off = (pos - home) * vec3f(1.0, 1.0, 1.0 / 0.6) / max(sim.reach, 1e-3);
   let reach = length(off);
   if (reach > 0.7) {
     let outDir = normalize(off * vec3f(1.0, 1.0, 1.0 / 0.6));

@@ -526,6 +526,7 @@ import {
 import { bakeLogoImage } from '../particles/bakeLogo.js';
 import { sampleVolumeSpawn } from '../particles/volume.js';
 import { mulberry32 } from '../utils/rng.js';
+import { prefersReducedMotion } from '../../efx/reducedMotion.js';
 import { createBudgetGuard } from '../particles/budgetGuard.js';
 import { tiltFalloff } from '../particles/tiltFalloff.js';
 import { PARTICLES_COMPUTE } from '../particles/shaders/particlesCompute.wgsl.js';
@@ -613,6 +614,8 @@ export class LogoParticlesScene {
 			coupling: 2.0,
 			scatter: 0.55, // F-scaled throw along a per-grain random direction
 			scatterZ: 0.8, // F-scaled throw in depth (front toward camera, back away)
+			introHold: 0.5, // s the scattered start holds before gathering
+			introDuration: 2.8, // s for the grains to gather into the logo
 			follow: 1.0, // spring relaxes while a grain is moving (low-passed speed), so it rides the fluid before returning
 			spinGain: 6.0,
 			spinDecay: 1.5,
@@ -685,12 +688,36 @@ export class LogoParticlesScene {
 		}
 		this.floorY = spawn.bounds.minY - 0.005;
 		this.logoHalfWidth = Math.max(-spawn.bounds.minX, spawn.bounds.maxX);
+
+		// Gather intro: grains start scattered over the whole view and gather
+		// into the logo (update() ramps the spring and range limit in). Reduced
+		// motion starts them home.
+		this.introStart = null;
+		this.introDone = prefersReducedMotion();
+		let startPos = spawn.pos;
+		if (!this.introDone) {
+			// shortcut: view extent approximated from the box-fit camera at rest
+			// (box = 88% of the viewport height, FOV 30°); good enough for a scatter.
+			const halfH0 = 0.5 / 0.88;
+			const camDist = halfH0 / Math.tan((this.params.fov * DEG) / 2);
+			const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
+			startPos = new Float32Array(spawn.pos);
+			for (let i = 0; i < count; i++) {
+				const z = -1.2 + rng() * 1.7;
+				const halfH = (halfH0 * (camDist - z)) / camDist;
+				startPos[i * 4] = (rng() * 2 - 1) * halfH * aspect * 1.05;
+				// Uniform above the floor (clamping would pile grains in a band on it).
+				const yMin = this.floorY + 0.01;
+				startPos[i * 4 + 1] = yMin + rng() * (halfH * 1.05 - yMin);
+				startPos[i * 4 + 2] = z;
+			}
+		}
 		// floorY/clamp need no depth term: the bevel keeps the xy outline and
 		// the clamp box is far beyond the ±depth/2 body.
 		this.halfDepth = this.params.depth / 2;
 		// Generous box around the logo for the defensive position clamp only;
 		// the per-grain range limit (home ± 1 box height, 0.6 in z) binds first.
-		this.clampExtent = [this.logoHalfWidth + 1, 1.5, 2.5];
+		this.clampExtent = [this.logoHalfWidth + 2, 1.5, 2.5];
 
 		// Verified 2026-12-11: four array<vec4f> fields interleave to 64 B
 		// (struct Particles { pos, vel, home, normal: vec4f }).
@@ -698,7 +725,7 @@ export class LogoParticlesScene {
 			label: 'particles',
 			name: 'particles',
 			struct: {
-				pos: { type: 'array<vec4f>', value: spawn.pos },
+				pos: { type: 'array<vec4f>', value: startPos },
 				vel: { type: 'array<vec4f>', value: new Float32Array(count * 4) },
 				home: { type: 'array<vec4f>', value: homeArr },
 				normal: { type: 'array<vec4f>', value: spawn.normal }
@@ -793,6 +820,7 @@ export class LogoParticlesScene {
 						scatter: { type: 'f32', value: this.params.scatter },
 						scatterZ: { type: 'f32', value: this.params.scatterZ },
 						follow: { type: 'f32', value: this.params.follow },
+						reach: { type: 'f32', value: 1 },
 						floorY: { type: 'f32', value: this.floorY }
 					}
 				}
@@ -938,9 +966,21 @@ export class LogoParticlesScene {
 			const p = this.params;
 			sim.dt.value = dt;
 			sim.time.value = this._simTime;
-			sim.spring.value = p.spring;
+			// Gather intro: g eases 0 -> 1 after a short hold; the spring ramps in
+			// with it, the range limit shrinks from the whole view to normal, and
+			// extra curl keeps the scattered grains drifting until they're pulled.
+			let g = 1;
+			if (!this.introDone) {
+				this.introStart ??= this._simTime;
+				const t = (this._simTime - this.introStart - p.introHold) / Math.max(p.introDuration, 0.01);
+				const x = Math.min(Math.max(t, 0), 1);
+				g = x * x * (3 - 2 * x);
+				if (x >= 1) this.introDone = true;
+			}
+			sim.spring.value = p.spring * g;
+			sim.reach.value = 1 + 9 * (1 - g);
 			sim.damping.value = p.damping;
-			sim.curlStrength.value = p.curlStrength;
+			sim.curlStrength.value = p.curlStrength * (1 + 4 * (1 - g));
 			sim.curlScale.value = p.curlScale;
 			sim.curlSpeed.value = p.curlSpeed;
 			sim.curlDepth.value = p.curlDepth;
