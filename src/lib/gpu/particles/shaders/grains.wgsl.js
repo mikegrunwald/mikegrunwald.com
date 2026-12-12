@@ -97,7 +97,8 @@ fn bead(ii: u32, vi: u32, viewProj: mat4x4f, flip: vec3f) -> VSOut {
     vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
     vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0)
   );
-  let c = corners[vi] * vec2f(1.0 + halfLen, 1.0);
+  // 1.5 radii: room for the outer half of the ~1 px coverage edge.
+  let c = corners[vi] * vec2f(1.5 + halfLen, 1.5);
   // Capsule spans from the bead back along its motion (the swept disc).
   let offset = (axisW * (c.x - halfLen) + perpW * c.y) * r;
   let world = C + flip * offset;
@@ -140,6 +141,11 @@ fn vsMirror(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
 // Nearest point on the capsule's core segment -> disc coords in radii.
 fn discCoord(in: VSOut) -> vec2f {
   return vec2f(in.local.x - clamp(in.local.x, -in.sweep.z, in.sweep.z), in.local.y);
+}
+
+// Screen-space dither threshold (interleaved gradient noise).
+fn ign(p: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
 }
 
 // ~1 px antialiased capsule edge; call before any discard (fwidth).
@@ -220,16 +226,16 @@ fn shade(in: VSOut, N: vec3f) -> vec3f {
   return safe3(color);
 }
 
-// Coverage only softens the 1 px rim (premultiplied, no sorting): the bead
-// body stays opaque and depth-writing.
+// Opaque and depth-writing, no sorting: the ~1 px rim is a screen-door
+// (dithered discard against coverage), never partial alpha, so a rim drawn
+// first can't punch a see-through hole into a bead behind it.
 @fragment
 fn fsMain(in: VSOut) -> @location(0) vec4f {
   let q = discCoord(in);
   let cov = coverage(q);
   // Below the floor is never drawn (compute lands beads on it; safety).
-  if (cov <= 0.0 || in.world.y < u.floorY) { discard; }
-  let a = u.opacity * cov;
-  return vec4f(shade(in, beadNormal(in, q)) * a, a);
+  if (cov <= ign(in.position.xy) || in.world.y < u.floorY) { discard; }
+  return vec4f(shade(in, beadNormal(in, q)) * u.opacity, u.opacity);
 }
 
 // shortcut: mirror grains reuse the real camera's view vector for shading,
@@ -239,10 +245,11 @@ fn fsMain(in: VSOut) -> @location(0) vec4f {
 fn fsMirror(in: VSOut) -> @location(0) vec4f {
   let q = discCoord(in);
   let cov = coverage(q);
-  if (cov <= 0.0 || in.world.y < u.floorY) { discard; }
-  // Reflection dies out with the bead's height above the floor.
+  if (cov <= ign(in.position.xy) || in.world.y < u.floorY) { discard; }
+  // Reflection dies out with the bead's height above the floor (rgb and
+  // alpha: the floor reads refl.a).
   let fade = exp(-u.reflectionFalloff * max(in.center.y - u.floorY, 0.0));
-  let a = u.opacity * cov * fade;
+  let a = u.opacity * fade;
   return vec4f(shade(in, beadNormal(in, q)) * a, a);
 }
 `;
