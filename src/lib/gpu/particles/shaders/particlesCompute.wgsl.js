@@ -197,6 +197,20 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   vel *= max(0.0, 1.0 - sim.damping * sim.dt);
   pos += vel * sim.dt;
 
+  // Range limit: each grain may roam an ellipsoid around its own home
+  // (radius 1 box height, 0.6 in depth so beads never reach the lens).
+  // Past 0.7 the outward part of its velocity is bled off, all of it by the
+  // rim. Per-grain bounds have no shared plane, so thrown grains no longer
+  // pool on the clamp box walls whatever the fluid does.
+  let off = (pos - home) * vec3f(1.0, 1.0, 1.0 / 0.6);
+  let reach = length(off);
+  if (reach > 0.7) {
+    let outDir = normalize(off * vec3f(1.0, 1.0, 1.0 / 0.6));
+    let bleed = smoothstep(0.7, 1.0, reach);
+    vel -= outDir * max(dot(vel, outDir), 0.0) * bleed;
+    pos = home + (pos - home) * min(1.0, 1.0 / reach);
+  }
+
   var spin = p.vel.w + length(vel) * sim.spinGain * sim.dt;
   spin *= max(0.0, 1.0 - sim.spinDecay * sim.dt);
 
