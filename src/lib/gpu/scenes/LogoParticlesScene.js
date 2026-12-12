@@ -662,7 +662,9 @@ export class LogoParticlesScene {
 			// logo's depth slab stays at CoC 0, so only thrown beads, the
 			// reflection and the far floor soften (max CoC 8 CSS px).
 			aperture: 0.02, // lens diameter, box heights
-			focusOffset: 0 // box heights past the auto focus plane
+			focusOffset: 0, // box heights past the auto focus plane
+			halation: 0.3,
+			chromaticAberration: 0.0015
 		};
 
 		const count = this.params.count;
@@ -1034,6 +1036,8 @@ export class LogoParticlesScene {
 			vignette: p.vignette,
 			exposure: p.exposure,
 			saturation: p.saturation,
+			halation: p.halation,
+			chromaticAberration: p.chromaticAberration,
 			lens: {
 				eye: cam.eye,
 				forward: cam.forward,

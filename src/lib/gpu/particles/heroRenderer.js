@@ -6,9 +6,9 @@
 //   3. lens (desktop, bloom on, aperture > 0): DOF gather at half res from
 //      main + main depth, composited back by CoC into the full-res lens target
 //   4. bloom: prefilter + down/up chain (fluid's shaders via passes.js) on the
-//      DOF'd scene
-//   5. finish: scene + bloom -> AgX + vignette -> output (composited by the
-//      scene)
+//      DOF'd scene; halation is the chain's wide part (b2 after up2)
+//   5. finish: scene + bloom + halation -> AgX -> CA -> vignette -> output
+//      (composited by the scene)
 // Grain pipelines also bind the scene's static per-grain attrib buffer
 // (binding 4: baked ao/shadow/depthFrac from volume.js); the 64 B particle
 // layout and the compute pass are untouched.
@@ -291,6 +291,8 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 			vignette,
 			exposure,
 			saturation,
+			halation,
+			chromaticAberration,
 			lens
 		}
 	) {
@@ -335,7 +337,8 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		pass.draw(6);
 		pass.end();
 
-		// DOF rides the bloom gate: off on mobile and at bloomIntensity 0.
+		// Lens stack (DOF, halation, CA) rides the bloom gate: off on mobile and
+		// at bloomIntensity 0.
 		const useBloom = bloom && bloomIntensity > 0;
 		const useDof = useBloom && lens?.aperture > 0;
 		if (useDof) applyDof(encoder, lens);
@@ -348,10 +351,13 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		finishU[3] = vignette;
 		finishU[4] = Number.isFinite(exposure) ? exposure : 0;
 		finishU[5] = Number.isFinite(saturation) ? saturation : 1;
+		finishU[6] = useBloom && Number.isFinite(halation) ? Math.max(halation, 0) : 0;
+		finishU[7] =
+			useBloom && Number.isFinite(chromaticAberration) ? Math.max(chromaticAberration, 0) : 0;
 		runPass(device, encoder, passes.finish, {
 			target: t.output,
 			uniforms: finishU,
-			textureViews: [sceneView, t.bloom[1].view],
+			textureViews: [sceneView, t.bloom[1].view, t.bloom[2].view],
 			loadOp: 'clear'
 		});
 	}

@@ -1,6 +1,13 @@
-// Fullscreen finish: linear HDR scene + bloom -> AgX tone map (+ exposure,
-// post-AgX saturation lift) -> vignette. The scene is premultiplied, so the
-// covered part is unpremultiplied, tone-mapped and re-premultiplied; the
+// Fullscreen finish: linear HDR scene (already DOF'd) + bloom + halation ->
+// AgX tone map (+ exposure, post-AgX saturation lift) -> chromatic aberration
+// -> vignette. Halation is the bloom chain's wide part (b2 after up2) as a
+// warm red glow: its luminance, not its colour, so cyan sources still halate.
+// CA is radial and comes after re-premultiply, so the whole tone-mapped
+// colour is evaluated at three uvs (R out, G centre, B in); alpha stays the
+// centre's, so fringes add light on the transparent background, never a dark
+// rim. No lens distortion (it would break the DOM-box fit).
+// The scene is premultiplied, so the covered part is unpremultiplied,
+// tone-mapped and re-premultiplied; the
 // bloom outside the silhouette (alpha ~0) is added linearly, as the glow over
 // the fluid always was: tone-mapping it would lift faint tails into a haze.
 // The canvas is non-sRGB (bgra8unorm), so AgX's display-encoded output goes
@@ -13,12 +20,14 @@ struct Uniforms {
   vignette: f32,
   exposure: f32,
   saturation: f32,
-  _pad: vec2f,
+  halation: f32,
+  chromaticAberration: f32, // radial offset, fraction of the centre distance
 };
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var sceneTex: texture_2d<f32>;
 @group(0) @binding(2) var bloomTex: texture_2d<f32>;
-@group(0) @binding(3) var linearSampler: sampler;
+@group(0) @binding(3) var haloTex: texture_2d<f32>;
+@group(0) @binding(4) var linearSampler: sampler;
 
 // Minimal AgX (Benjamin Wrensch's fit of the Blender AgX base contrast curve,
 // inset/outset matrices; column-major like GLSL mat3).
@@ -48,17 +57,34 @@ fn agx(c: vec3f) -> vec3f {
   return clamp(luma + uniforms.saturation * (v - luma), vec3f(0.0), vec3f(1.0));
 }
 
-@fragment
-fn fsMain(in: VSOut) -> @location(0) vec4f {
-  let s = textureSample(sceneTex, linearSampler, in.vUv);
-  let b = textureSample(bloomTex, linearSampler, in.vUv).rgb * uniforms.bloomIntensity;
+const HALATION_TINT = vec3f(1.0, 0.32, 0.12);
+
+// Tone-mapped premultiplied colour at uv (textureSampleLevel: called in a
+// branch and per CA channel).
+fn shade(uv: vec2f) -> vec4f {
+  let s = textureSampleLevel(sceneTex, linearSampler, uv, 0.0);
+  let halo = dot(textureSampleLevel(haloTex, linearSampler, uv, 0.0).rgb, vec3f(0.2126, 0.7152, 0.0722));
+  let b = textureSampleLevel(bloomTex, linearSampler, uv, 0.0).rgb * uniforms.bloomIntensity
+    + HALATION_TINT * halo * uniforms.halation;
   let gain = exp2(uniforms.exposure);
   let a = clamp(s.a, 0.0, 1.0);
   var rgb = (1.0 - a) * b * gain;
   if (a > 1e-4) {
     rgb += a * agx((s.rgb / a + b) * gain);
   }
+  return vec4f(rgb, s.a);
+}
+
+@fragment
+fn fsMain(in: VSOut) -> @location(0) vec4f {
+  var o = shade(in.vUv);
+  let ca = uniforms.chromaticAberration;
+  if (ca > 0.0) {
+    let d = in.vUv - vec2f(0.5);
+    o.r = shade(vec2f(0.5) + d * (1.0 + ca)).r;
+    o.b = shade(vec2f(0.5) + d * (1.0 - ca)).b;
+  }
   let v = 1.0 - uniforms.vignette * smoothstep(0.35, 1.0, length(in.vUv - vec2f(0.5)) * 1.3);
-  return vec4f(rgb * v, s.a);
+  return vec4f(o.rgb * v, o.a);
 }
 `;
