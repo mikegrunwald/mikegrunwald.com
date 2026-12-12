@@ -9,7 +9,7 @@
 
 	let { title, subtitle, backgroundMedia = null, slug = null } = $props();
 
-	let figure;
+	let figure = $state();
 	let titleEl;
 	let subtitleEl;
 	let headingEffects = [];
