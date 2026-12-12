@@ -46,7 +46,7 @@ import { COMMON_WGSL } from './common.wgsl.js';
 //
 // sim uniform struct (3D hero): dt, time, spring, damping, curl*, pointer*, coupling,
 // boxHeightPx, spin*, tanHalfFov, viewProj, camPos/Right/Up/Forward, canvasSize
-// (CSS px), fluidTexel, clampExtent, scatter, scatterZ, floorY — see
+// (CSS px), fluidTexel, clampExtent, scatter, scatterZ, follow, floorY — see
 // LogoParticlesScene.js.
 //
 // [VERIFY-API] `fluidVelocity`/`fluidSampler` bindings — declared via the
@@ -142,16 +142,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let home = p.home.xyz;
   let seed = p.pos.w;
 
-  // Leash: the spring stiffens with distance so thrown grains turn back long
-  // before the defensive clamp box (they used to pile up on its walls).
-  // ~1% stiffer within 0.05 of home, so rest behaviour and parity hold.
   // Follow: spin is a low-passed speed (grows with |vel|, decays at
   // spinDecay), so a grain the fluid is carrying gets a softer spring and
   // rides the flow, then firms up and returns once it slows. follow = 0
-  // restores the plain spring.
+  // gives the plain spring.
+  // Legacy parity recipe (44f1d5d force path): spring 2.0, damping 1.3,
+  // curlStrength 0.06, scatter 0, scatterZ 0, follow 0. The range limit below
+  // only acts beyond 0.7 box heights, so it does not affect that comparison.
   let toHome = home - pos;
   let carry = 1.0 / (1.0 + sim.follow * max(p.vel.w, 0.0));
-  var force = toHome * sim.spring * carry * (1.0 + 2.0 * dot(toHome, toHome));
+  var force = toHome * sim.spring * carry;
   let drift = curlNoise3(pos * sim.curlScale + vec3f(sim.time * sim.curlSpeed, seed, seed * 0.37));
   force += drift * vec3f(1.0, 1.0, sim.curlDepth) * sim.curlStrength;
 
@@ -188,7 +188,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   // Scatter: the frame's screen-space push F (fluid + pointer, above) also
   // throws the grain along a per-grain random direction and in depth, front
   // grains toward the camera, back grains away (20% flipped at random).
-  // scatter = scatterZ = 0 restores exact parity with forces.js.
+  // scatter = scatterZ = 0 leaves exactly the forces.js twin terms.
   let F = force - preScreen;
   let zSign = select(-1.0, 1.0, p.normal.z >= 0.0) * select(1.0, -1.0, fract(seed * 91.73) < 0.2);
   force += length(F) * (sim.scatter * hashUnit3(seed) - sim.scatterZ * zSign * sim.camForward);
@@ -227,8 +227,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   // between floorY and the lowest home, so rest grains are never lifted.
   let r = 0.004;
   if (pos.y < sim.floorY + r) {
+    // Skid friction only on a downward impact; per-second so it matches at
+    // any refresh rate (9.75 = the old 0.85 per step at 60 Hz).
+    if (vel.y < 0.0) {
+      let k = exp(-9.75 * sim.dt);
+      vel = vec3f(vel.x * k, -vel.y * 0.3, vel.z * k);
+    }
     pos.y = sim.floorY + r;
-    vel = vec3f(vel.x * 0.85, abs(vel.y) * 0.3, vel.z * 0.85);
   }
 
   p.pos = vec4f(pos, seed);

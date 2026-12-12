@@ -87,20 +87,25 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		down3: blurPass('hero-bloom-down3'),
 		up2: blurPass('hero-bloom-up2', ADDITIVE),
 		up1: blurPass('hero-bloom-up1', ADDITIVE),
-		dofGather: createPass(device, {
-			label: 'hero-dof-gather',
-			fragment: DOF_GATHER_FRAG,
-			uniformSize: DOF_UNIFORM_FLOATS * 4,
-			samplerTypes: [],
-			targetFormat: COLOR
-		}),
-		dofComposite: createPass(device, {
-			label: 'hero-dof-composite',
-			fragment: DOF_COMPOSITE_FRAG,
-			uniformSize: DOF_UNIFORM_FLOATS * 4,
-			samplerTypes: ['linear'],
-			targetFormat: COLOR
-		}),
+		// DOF only runs where the lens does (bloom: desktop).
+		...(bloom
+			? {
+					dofGather: createPass(device, {
+						label: 'hero-dof-gather',
+						fragment: DOF_GATHER_FRAG,
+						uniformSize: DOF_UNIFORM_FLOATS * 4,
+						samplerTypes: [],
+						targetFormat: COLOR
+					}),
+					dofComposite: createPass(device, {
+						label: 'hero-dof-composite',
+						fragment: DOF_COMPOSITE_FRAG,
+						uniformSize: DOF_UNIFORM_FLOATS * 4,
+						samplerTypes: ['linear'],
+						targetFormat: COLOR
+					})
+				}
+			: {}),
 		finish: createPass(device, {
 			label: 'hero-finish',
 			fragment: HERO_FINISH_FRAG,

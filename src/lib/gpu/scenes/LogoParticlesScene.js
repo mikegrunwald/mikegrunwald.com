@@ -686,10 +686,10 @@ export class LogoParticlesScene {
 		this.floorY = spawn.bounds.minY - 0.005;
 		this.logoHalfWidth = Math.max(-spawn.bounds.minX, spawn.bounds.maxX);
 		// floorY/clamp need no depth term: the bevel keeps the xy outline and
-		// the clamp box (±2.5 in z) is far beyond the ±depth/2 body.
+		// the clamp box is far beyond the ±depth/2 body.
 		this.halfDepth = this.params.depth / 2;
-		// Generous box around the logo for the defensive position clamp; z
-		// leaves room for the scatter throw in depth.
+		// Generous box around the logo for the defensive position clamp only;
+		// the per-grain range limit (home ± 1 box height, 0.6 in z) binds first.
 		this.clampExtent = [this.logoHalfWidth + 1, 1.5, 2.5];
 
 		// Verified 2026-12-11: four array<vec4f> fields interleave to 64 B

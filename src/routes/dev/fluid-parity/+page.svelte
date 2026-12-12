@@ -71,11 +71,26 @@
 		return best;
 	}
 
+	// Legacy parity recipe: with these sim params the force path equals
+	// 44f1d5d's (the per-grain range limit only acts beyond 0.7 box heights).
+	// Applied for the run, previous values restored afterwards.
+	const PARITY_RECIPE = {
+		spring: 2.0,
+		damping: 1.3,
+		curlStrength: 0.06,
+		scatter: 0,
+		scatterZ: 0,
+		follow: 0
+	};
+
 	// Fixed synthetic splat on that pixel; samples local grain displacement
 	// for 4 s. Keep the mouse still while it runs.
 	async function runParitySplat() {
 		if (!logoScene || !scene) return;
 		parity = { running: true };
+		const prev = {};
+		for (const k of Object.keys(PARITY_RECIPE)) prev[k] = logoScene.params[k];
+		Object.assign(logoScene.params, PARITY_RECIPE);
 		try {
 			const { u, v } = await paritySplatUv();
 			const box = logoHost.getBoundingClientRect();
@@ -114,6 +129,7 @@
 				centerPx: centerPx.map(Math.round)
 			};
 		} finally {
+			Object.assign(logoScene.params, prev);
 			if (parity?.running) parity = { error: 'parity run failed (see console)' };
 		}
 	}
@@ -234,6 +250,10 @@
 	</div>
 	<div class="pane">
 		<button onclick={runParitySplat}>Parity splat</button>
+		<p>
+			Applies the legacy recipe for the run (spring 2.0, damping 1.3, curlStrength 0.06, scatter 0,
+			scatterZ 0, follow 0), then restores your values.
+		</p>
 		<pre>{JSON.stringify(parity)}</pre>
 	</div>
 	<div class="pane">

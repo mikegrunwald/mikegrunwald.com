@@ -61,8 +61,8 @@ fn bead(ii: u32, vi: u32, viewProj: mat4x4f, flip: vec3f) -> VSOut {
   }
   let C = p.pos.xyz;
   let clipC = viewProj * vec4f(C, 1.0);
-  // A depth throw can carry a bead up to the eye: hide it instead of drawing
-  // a screen-filling disc.
+  // Defensive: the range limit keeps beads off the lens, but never draw a
+  // screen-filling disc if one ever gets there.
   if (clipC.w < 0.3) { return hidden(); }
   let seed = p.pos.w;
   let r = u.grainSize * p.normal.w;

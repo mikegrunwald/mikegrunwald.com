@@ -83,7 +83,8 @@ export function packFrame(out, values) {
 		if (name.startsWith('_pad')) continue;
 		const v = values[name];
 		if (v === undefined) throw new Error(`packFrame: missing ${name}`);
-		if (len === 1) out[offset] = v;
+		// Non-finite scalars (panel/NaN) pack as 0 so no NaN reaches the shaders.
+		if (len === 1) out[offset] = Number.isFinite(v) ? v : 0;
 		else for (let i = 0; i < len; i++) out[offset + i] = v[i];
 	}
 	return out;
