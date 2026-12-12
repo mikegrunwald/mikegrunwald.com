@@ -1,5 +1,5 @@
 // Scroll-driven inertia for the carousel ring: the faster it spins, the more
-// the teasers lift off the floor and tilt. Pure math, no GPU imports, so it runs
+// the teasers lift off the floor and swing. Pure math, no GPU imports, so it runs
 // in the node vitest environment.
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -22,22 +22,23 @@ export function stepSpring({ s, v }, { target, stiffness, damping, dt }) {
 	return Number.isFinite(nextS) && Number.isFinite(nextV) ? { s: nextS, v: nextV } : { s, v };
 }
 
-// Height and tilt of a teaser for spring state `s`. Angles are radians, for a
-// YXZ rotation whose yaw the caller owns.
+// Height and angles (radians, YXZ order) of a teaser for spring state `s`.
+// `yaw` is the angle that faces the viewer.
 //
-// `extent` is how far the tilted, hover-scaled teaser reaches below its centre,
-// so its lowest corner sits exactly `floorGap + lift` above the floor.
-export function teaserPose({ s, hoverScale, halfW, halfH, floorY, floorGap, lift, lean, swing }) {
-	const roll = -lean * s; // top leads in the direction of spin
+// There is deliberately no roll: the bottom edge stays parallel to the floor,
+// `floorGap + lift` above it, so one side never lifts by itself.
+export function teaserPose({ s, yaw, hoverScale, halfH, floorY, floorGap, lift, turn, swing }) {
 	const pitch = swing * s * s; // base swings away from the viewer
-	const extent =
-		hoverScale * Math.cos(pitch) * (halfH * Math.cos(roll) + halfW * Math.abs(Math.sin(roll)));
-	return { y: floorY + floorGap + extent + lift * s * s, pitch, roll };
+	return {
+		y: floorY + floorGap + hoverScale * halfH * Math.cos(pitch) + lift * s * s,
+		pitch,
+		yaw: yaw - turn * s // the trailing edge drags behind, away from the viewer
+	};
 }
 
-// The same teaser reflected in the floor. Mirroring a YXZ rotation vertically
-// keeps its yaw and negates pitch and roll; the remaining vertical flip is done
-// by the mirror shader's video lookup.
-export function mirrorPose({ y, pitch, roll }, floorY) {
-	return { y: 2 * floorY - y, pitch: -pitch, roll: -roll };
+// The same teaser reflected in the floor. Mirroring vertically keeps the yaw and
+// negates the pitch; the remaining vertical flip is done by the mirror shader's
+// video lookup.
+export function mirrorPose({ y, pitch, yaw }, floorY) {
+	return { y: 2 * floorY - y, pitch: -pitch, yaw };
 }

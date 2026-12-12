@@ -54,15 +54,12 @@ describe('stepSpring', () => {
 });
 
 // World position of a local (x, y, 0) point under a YXZ rotation.
-function place([x, y], { pitch, roll, yaw = 0, y: posY }) {
-	const rx = x * Math.cos(roll) - y * Math.sin(roll);
-	const ry = x * Math.sin(roll) + y * Math.cos(roll);
-	const py = ry * Math.cos(pitch);
-	const pz = ry * Math.sin(pitch);
+function place([x, y], { pitch, yaw, y: posY }) {
+	const pz = y * Math.sin(pitch);
 	return [
-		rx * Math.cos(yaw) + pz * Math.sin(yaw),
-		posY + py,
-		-rx * Math.sin(yaw) + pz * Math.cos(yaw)
+		x * Math.cos(yaw) + pz * Math.sin(yaw),
+		posY + y * Math.cos(pitch),
+		-x * Math.sin(yaw) + pz * Math.cos(yaw)
 	];
 }
 
@@ -71,7 +68,7 @@ describe('teaserPose and mirrorPose', () => {
 	const halfH = 1.1;
 	const floorGap = 0.06;
 	const floorY = -halfH - floorGap;
-	const base = { halfW, halfH, floorGap, floorY, lift: 0.35, lean: 6 * DEG, swing: 8 * DEG };
+	const base = { yaw: 0, halfH, floorGap, floorY, lift: 0.35, turn: 12 * DEG, swing: 8 * DEG };
 	const corners = [
 		[-halfW, -halfH],
 		[halfW, -halfH],
@@ -80,31 +77,34 @@ describe('teaserPose and mirrorPose', () => {
 	];
 
 	it('leaves a resting teaser exactly where it is today', () => {
-		const pose = teaserPose({ ...base, s: 0, hoverScale: 1 });
+		const pose = teaserPose({ ...base, yaw: 0.7, s: 0, hoverScale: 1 });
 		expect(pose.y).toBeCloseTo(0, 10);
 		expect(pose.pitch).toBeCloseTo(0, 10);
-		expect(pose.roll).toBeCloseTo(0, 10);
+		expect(pose.yaw).toBeCloseTo(0.7, 10);
 	});
 
-	it('keeps the lowest corner floorGap + lift above the floor at any tilt and hover', () => {
+	it('keeps the whole bottom edge level, floorGap + lift above the floor', () => {
 		for (const s of [-1.2, -0.5, 0, 0.5, 1.2]) {
 			for (const hoverScale of [1, 1.08]) {
 				const pose = teaserPose({ ...base, s, hoverScale });
-				const ys = corners.map(([x, y]) => place([x * hoverScale, y * hoverScale], pose)[1]);
-				expect(Math.min(...ys)).toBeCloseTo(floorY + floorGap + 0.35 * s * s, 10);
+				for (const x of [-halfW, halfW]) {
+					const [, y] = place([x * hoverScale, -halfH * hoverScale], pose);
+					expect(y).toBeCloseTo(floorY + floorGap + 0.35 * s * s, 10);
+				}
 			}
 		}
 	});
 
-	it('leans the top toward the spin and swings the base away from the viewer', () => {
+	it('trails its back edge and swings its base away from the viewer', () => {
 		const pose = teaserPose({ ...base, s: 1, hoverScale: 1 });
-		expect(place([0, halfH], pose)[0]).toBeGreaterThan(0);
+		expect(place([-halfW, 0], pose)[2]).toBeLessThan(0);
+		expect(place([halfW, 0], pose)[2]).toBeGreaterThan(0);
 		expect(place([0, -halfH], pose)[2]).toBeLessThan(0);
 	});
 
 	it('mirrors every corner across the floor, once the plane is flipped vertically', () => {
-		const pose = { ...teaserPose({ ...base, s: 0.8, hoverScale: 1.08 }), yaw: 0.7 };
-		const mirror = { ...mirrorPose(pose, floorY), yaw: 0.7 };
+		const pose = teaserPose({ ...base, yaw: 0.7, s: 0.8, hoverScale: 1.08 });
+		const mirror = mirrorPose(pose, floorY);
 		for (const [x, y] of corners) {
 			const real = place([x, y], pose);
 			const reflected = place([x, -y], mirror);

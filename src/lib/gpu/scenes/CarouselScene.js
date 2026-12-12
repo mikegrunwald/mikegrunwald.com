@@ -301,10 +301,10 @@ export class CarouselScene {
 			// --- Spin inertia and floor reflection ---
 			// The floor sits this far below a resting teaser. World units.
 			floorGap: 0.06,
-			// Lift (world units) and tilt (degrees) at full speed: lean is sideways into
-			// the spin, swing throws the base outward.
+			// Lift (world units) and angles (degrees) at full speed: turn drags the
+			// trailing edge behind the spin, swing throws the base outward.
 			inertiaLift: 0.35,
-			inertiaLean: 3.5,
+			inertiaTurn: 14,
 			inertiaSwing: 5,
 			// Spring behind all three. Damping is a ratio: below 1 overshoots on stop.
 			inertiaStiffness: 40,
@@ -640,13 +640,13 @@ export class CarouselScene {
 			const yaw = Math.atan2(camera.position.x - x, camera.position.z - z);
 			const pose = teaserPose({
 				s: this.inertia.s,
+				yaw,
 				hoverScale,
-				halfW: geo.videoHalfX,
 				halfH: geo.videoHalfY,
 				floorY,
 				floorGap: p.floorGap,
 				lift: p.inertiaLift,
-				lean: p.inertiaLean * DEG,
+				turn: p.inertiaTurn * DEG,
 				swing: p.inertiaSwing * DEG
 			});
 			// Defensive: a non-finite position must never reach the GPU
@@ -654,7 +654,7 @@ export class CarouselScene {
 			// exactly this failure mode (see the clamp in the former 2D logo renderer, since deleted).
 			// Live scroll and velocity both feed this now, so it is a real guard
 			// rather than a precaution.
-			if (![x, z, yaw, pose.y, pose.pitch, pose.roll].every(Number.isFinite)) {
+			if (![x, z, pose.y, pose.pitch, pose.yaw].every(Number.isFinite)) {
 				item.mesh.visible = false;
 				item.mirror.visible = false;
 				continue;
@@ -669,10 +669,10 @@ export class CarouselScene {
 				[item.mesh, pose],
 				[item.mirror, mirrorPose(pose, floorY)]
 			];
-			for (const [mesh, { y, pitch, roll }] of poses) {
+			for (const [mesh, { y, pitch, yaw }] of poses) {
 				mesh.visible = visible;
 				mesh.position.set(x, y, z);
-				mesh.rotation.set(pitch, yaw, roll);
+				mesh.rotation.set(pitch, yaw, 0);
 				// Scale is re-applied every frame from params, so the debug panel's
 				// planeWidth/planeHeight/glowPad sliders stay live. Hover is folded in
 				// here rather than written from a second place, so the two can't fight.
