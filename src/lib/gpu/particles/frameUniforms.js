@@ -19,7 +19,7 @@ struct Frame {
   rimColor: vec3f,
   iridescence: f32,
   targetSize: vec2f,
-  flakeSize: f32,
+  grainSize: f32,
   twinkleShare: f32,
   glintGain: f32,
   fogDensity: f32,
@@ -33,6 +33,10 @@ struct Frame {
   keyIntensity: f32,
   ambient: f32,
   specStrength: f32,
+  beadiness: f32,
+  reflectionStrength: f32,
+  reflectionFalloff: f32,
+  frameDt: f32,
 }`;
 
 export const FRAME_LAYOUT = {
@@ -51,7 +55,7 @@ export const FRAME_LAYOUT = {
 	rimColor: [52, 3],
 	iridescence: [55, 1],
 	targetSize: [56, 2],
-	flakeSize: [58, 1],
+	grainSize: [58, 1],
 	twinkleShare: [59, 1],
 	glintGain: [60, 1],
 	fogDensity: [61, 1],
@@ -64,10 +68,14 @@ export const FRAME_LAYOUT = {
 	fogStart: [68, 1],
 	keyIntensity: [69, 1],
 	ambient: [70, 1],
-	specStrength: [71, 1]
+	specStrength: [71, 1],
+	beadiness: [72, 1],
+	reflectionStrength: [73, 1],
+	reflectionFalloff: [74, 1],
+	frameDt: [75, 1]
 };
 
-export const FRAME_UNIFORM_FLOATS = 72;
+export const FRAME_UNIFORM_FLOATS = 76;
 export const FRAME_UNIFORM_BYTES = FRAME_UNIFORM_FLOATS * 4;
 
 export function packFrame(out, values) {

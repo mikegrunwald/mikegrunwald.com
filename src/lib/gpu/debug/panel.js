@@ -240,7 +240,8 @@ export async function maybeCreatePanel({
 		heroMat.addBinding(proxy, 'color', { color: { type: 'float' } });
 		heroMat.addBinding(proxy, 'rimColor', { color: { type: 'float' } });
 		heroMat.addBinding(proxy, 'opacity', { min: 0, max: 1 });
-		heroMat.addBinding(proxy, 'flakeSize', { min: 0.001, max: 0.02 });
+		heroMat.addBinding(proxy, 'grainSize', { min: 0.0005, max: 0.006 });
+		heroMat.addBinding(proxy, 'beadiness', { min: 0, max: 1 });
 		heroMat.addBinding(proxy, 'keyIntensity', { min: 0, max: 8 });
 		heroMat.addBinding(proxy, 'ambient', { min: 0, max: 2 });
 		heroMat.addBinding(proxy, 'specStrength', { min: 0, max: 1 });
@@ -257,6 +258,8 @@ export async function maybeCreatePanel({
 		heroFloor.addBinding(proxy, 'floorBlur', { min: 0, max: 4 });
 		heroFloor.addBinding(proxy, 'floorFade', { min: 0, max: 1 });
 		heroFloor.addBinding(proxy, 'shadowStrength', { min: 0, max: 1 });
+		heroFloor.addBinding(proxy, 'reflectionStrength', { min: 0, max: 1 });
+		heroFloor.addBinding(proxy, 'reflectionFalloff', { min: 0, max: 10 });
 
 		const heroCam = pane.addFolder({ title: 'Hero: Camera', expanded: false });
 		heroCam.addBinding(proxy, 'fov', { min: 15, max: 60 });

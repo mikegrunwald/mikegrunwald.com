@@ -615,7 +615,10 @@ export class LogoParticlesScene {
 			// Form (depth/bevel construction-time only: baked at spawn)
 			depth: 0.24,
 			bevel: 0.1,
-			flakeSize: 0.004,
+			// Bead radius (box heights): 1 unit ~735 CSS px on a 1456x835
+			// viewport at 88dvh, so a ~2.2 px bead; x0.7-1.3 per grain.
+			grainSize: 0.0015,
+			beadiness: 0.35, // shading normal: form normal -> bead sphere normal
 			// Material (linear HDR; defaults put the lit plateau near #33C5F3
 			// after AgX at exposure/saturation below)
 			keyIntensity: 3.0,
@@ -625,7 +628,7 @@ export class LogoParticlesScene {
 			metallic: 0.15,
 			iridescence: 0.35,
 			envStrength: 0.15,
-			twinkleShare: 0.06,
+			twinkleShare: 0.03,
 			glintGain: 2.0,
 			rimColor: { r: 0.55, g: 0.8, b: 1.0 },
 			keyDir: [-0.5, 0.7, 0.6], // upper-left-front; self-shadow is baked for this at spawn
@@ -635,6 +638,8 @@ export class LogoParticlesScene {
 			floorBlur: 1.0,
 			floorFade: 0.18,
 			shadowStrength: 0.55,
+			reflectionStrength: 0.35,
+			reflectionFalloff: 3.0, // per box height above the floor
 			// Camera (degrees / seconds)
 			fov: 30,
 			pitch: 6,
@@ -984,7 +989,7 @@ export class LogoParticlesScene {
 			rimColor: rgb(p.rimColor),
 			iridescence: p.iridescence,
 			targetSize: [devW, devH],
-			flakeSize: p.flakeSize,
+			grainSize: p.grainSize,
 			twinkleShare: p.twinkleShare,
 			glintGain: p.glintGain,
 			fogDensity: p.fogDensity,
@@ -997,7 +1002,12 @@ export class LogoParticlesScene {
 			fogStart: cam.distance,
 			keyIntensity: p.keyIntensity,
 			ambient: p.ambient,
-			specStrength: p.specStrength
+			specStrength: p.specStrength,
+			beadiness: p.beadiness,
+			reflectionStrength: p.reflectionStrength,
+			reflectionFalloff: p.reflectionFalloff,
+			// Motion sweep length; 0 while the compute is paused (velocities frozen).
+			frameDt: this.suspended ? 0 : dt
 		});
 
 		this.renderer.render(encoder, {

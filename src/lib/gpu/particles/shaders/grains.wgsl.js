@@ -1,12 +1,15 @@
 import { FRAME_STRUCT_WGSL } from '../frameUniforms.js';
 import { COMMON_WGSL } from './common.wgsl.js';
 
-// Lit flakes. Each grain is a small quad lying perpendicular to its normal,
-// rotated by its spin about a seeded axis. vsMirror/fsMirror draw the same
-// grains reflected across the floor for the planar reflection target.
+// Lit beads. Each grain is a camera-facing disc, swept into a capsule along
+// its screen motion this frame (slow beads stay round), opaque and
+// depth-tested with a ~1 px coverage edge. vsMirror/fsMirror draw the same
+// beads reflected across the floor for the planar reflection target.
 // Lighting treats the logo as one form: particles[i].normal is the bevel's
-// form normal and attribs[i] the baked ao/shadow/depthFrac (volume.js); both
-// fade out as a grain is pushed off home. Output is linear HDR (AgX later).
+// form normal and attribs[i] the baked ao/shadow/depthFrac (volume.js); the
+// shading normal mixes it with the bead's own sphere normal (beadiness), and
+// a grain pushed off home fades to a pure lit sphere. Output is linear HDR
+// (AgX later).
 export const GRAINS_WGSL = /* wgsl */ `
 ${FRAME_STRUCT_WGSL}
 ${COMMON_WGSL}
@@ -20,76 +23,102 @@ struct Particle { pos: vec4f, vel: vec4f, home: vec4f, normal: vec4f };
 struct VSOut {
   @builtin(position) position: vec4f,
   @location(0) world: vec3f,
-  @location(1) normal: vec3f,
-  @location(2) corner: vec2f,
+  @location(1) @interpolate(flat) formN: vec3f,
+  @location(2) local: vec2f, // capsule coords in bead radii: x along the sweep
   @location(3) screenUv: vec2f,
   @location(4) @interpolate(flat) seed: f32,
   @location(5) @interpolate(flat) speed: f32,
   @location(6) @interpolate(flat) brightness: f32,
   @location(7) @interpolate(flat) occl: vec3f, // ao, shadow, depthFrac after the fade
+  @location(8) @interpolate(flat) sweep: vec4f, // axis in (camRight, camUp), half-length in radii, fade
+  @location(9) @interpolate(flat) center: vec4f, // bead centre (world), spin
 };
 
 fn hidden() -> VSOut {
   var o: VSOut;
   o.position = vec4f(0.0, 0.0, 0.0, 0.0); // w = 0 -> clipped, never rasterized
   o.world = vec3f(0.0);
-  o.normal = vec3f(0.0, 0.0, 1.0);
-  o.corner = vec2f(0.0);
+  o.formN = vec3f(0.0, 0.0, 1.0);
+  o.local = vec2f(0.0);
   o.screenUv = vec2f(0.0);
   o.seed = 0.0;
   o.speed = 0.0;
   o.brightness = 0.0;
   o.occl = vec3f(1.0, 1.0, 0.0);
+  o.sweep = vec4f(1.0, 0.0, 0.0, 0.0);
+  o.center = vec4f(0.0);
   return o;
 }
 
-fn rotateAxis(v: vec3f, axis: vec3f, angle: f32) -> vec3f {
-  let c = cos(angle);
-  let s = sin(angle);
-  return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1.0 - c);
-}
-
-fn hashAxis(seed: f32) -> vec3f {
-  let h = fract(sin(vec3f(seed * 12.9898, seed * 78.233, seed * 37.719)) * 43758.5453) * 2.0 - 1.0;
-  return normalize(h + vec3f(1e-4, 0.0, 0.0));
-}
-
-fn flake(ii: u32, vi: u32, viewProj: mat4x4f) -> VSOut {
+// flip = (1, -1, 1) in the mirror pass: mirrorViewProj = viewProj * mirrorY,
+// so offsetting along the y-flipped camRight/camUp lands, after the
+// reflection, on the real camera's right/up, and reflected beads face the
+// camera (stay round) exactly like the main ones.
+fn bead(ii: u32, vi: u32, viewProj: mat4x4f, flip: vec3f) -> VSOut {
   let p = particles[ii];
-  if (!(finite3(p.pos.xyz) && finite3(p.home.xyz) && finite3(p.normal.xyz) && isFiniteF(p.vel.w) && isFiniteF(p.normal.w))) {
+  if (!(finite3(p.pos.xyz) && finite3(p.vel.xyz) && finite3(p.home.xyz) && finite3(p.normal.xyz) && isFiniteF(p.vel.w) && isFiniteF(p.normal.w))) {
     return hidden();
   }
+  let C = p.pos.xyz;
+  let clipC = viewProj * vec4f(C, 1.0);
+  // A depth throw can carry a bead up to the eye: hide it instead of drawing
+  // a screen-filling disc.
+  if (clipC.w < 0.3) { return hidden(); }
   let seed = p.pos.w;
-  let n0 = normalize(p.normal.xyz + vec3f(0.0, 0.0, 1e-5));
-  let n = normalize(rotateAxis(n0, hashAxis(seed), p.vel.w));
-  let helper = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.y) < 0.99);
-  let t = normalize(cross(n, helper));
-  let b = cross(n, t);
+  let r = u.grainSize * p.normal.w;
+  let R = u.camRight;
+  let U = u.camUp;
+
+  // Sweep: project this frame's motion (vel * dt) to NDC, then back into the
+  // camera plane at the bead's depth by inverting the 2x2 clip-xy map of
+  // camRight/camUp (same map for the mirror pass, see flip above).
+  let cR = (u.viewProj * vec4f(R, 0.0)).xy;
+  let cU = (u.viewProj * vec4f(U, 0.0)).xy;
+  let det = cR.x * cU.y - cR.y * cU.x;
+  let prev = viewProj * vec4f(C - p.vel.xyz * u.frameDt, 1.0);
+  var ax = vec2f(1.0, 0.0);
+  var halfLen = 0.0;
+  if (prev.w > 1e-4 && abs(det) > 1e-8) {
+    let d = clipC.xy / clipC.w - prev.xy / prev.w;
+    let ab = vec2f(cU.y * d.x - cU.x * d.y, cR.x * d.y - cR.y * d.x) * (clipC.w / det);
+    let len = length(ab);
+    // Half a radius of dead zone keeps drifting beads round; capped at 8.5
+    // mean radii, ~10 CSS px at the default size on the logo plane.
+    let sweepLen = min(max(len - 0.5 * r, 0.0), 8.5 * u.grainSize);
+    if (finite3(vec3f(ab, len)) && sweepLen > 0.0) {
+      ax = ab / len;
+      halfLen = 0.5 * sweepLen / r;
+    }
+  }
+  let axisW = ax.x * R + ax.y * U;
+  let perpW = ax.x * U - ax.y * R;
+
   var corners = array<vec2f, 6>(
     vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
     vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0)
   );
-  let c = corners[vi];
-  let size = u.flakeSize * p.normal.w;
-  let world = p.pos.xyz + (t * (c.x * 1.4) + b * (c.y * 0.8)) * size;
+  let c = corners[vi] * vec2f(1.0 + halfLen, 1.0);
+  // Capsule spans from the bead back along its motion (the swept disc).
+  let offset = (axisW * (c.x - halfLen) + perpW * c.y) * r;
+  let world = C + flip * offset;
   let clip = viewProj * vec4f(world, 1.0);
+
   var o: VSOut;
   o.position = clip;
   o.world = world;
+  o.formN = normalize(p.normal.xyz + vec3f(0.0, 0.0, 1e-5));
+  o.local = c;
   // Displacement fade: a grain pushed off home drops its baked occlusion and
-  // swaps the form normal for its spun random one, so a lifted interior grain
-  // sparkles instead of rendering as a dark speck.
+  // turns into a pure lit sphere, so a lifted interior grain reads as a bead,
+  // not a dark speck.
   var a = attribs[ii].xyz;
   if (!finite3(a)) { a = vec3f(1.0, 1.0, 0.0); }
   // Window starts above rest drift: curl alone holds grains ~0.018 (median)
   // to ~0.045 (p99) box heights off home, so 0..0.03 would fade them idle.
-  let fade = smoothstep(0.04, 0.1, distance(p.pos.xyz, p.home.xyz));
-  var randN = rotateAxis(hashAxis(seed * 1.618 + 0.37), hashAxis(seed), p.vel.w);
-  if (dot(randN, u.camPos - world) < 0.0) { randN = -randN; }
-  let m = mix(n0, randN, fade);
-  o.normal = select(n0, normalize(m), dot(m, m) > 1e-8);
+  let fade = smoothstep(0.04, 0.1, distance(C, p.home.xyz));
   o.occl = mix(clamp(a, vec3f(0.0), vec3f(1.0)), vec3f(1.0, 1.0, 0.0), fade);
-  o.corner = c;
+  o.sweep = vec4f(ax, halfLen, fade);
+  o.center = vec4f(C, p.vel.w);
   let ndc = clip.xy / max(clip.w, 1e-5);
   o.screenUv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
   o.seed = seed;
@@ -100,24 +129,40 @@ fn flake(ii: u32, vi: u32, viewProj: mat4x4f) -> VSOut {
 
 @vertex
 fn vsMain(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut {
-  return flake(ii, vi, u.viewProj);
+  return bead(ii, vi, u.viewProj, vec3f(1.0));
 }
 
 @vertex
 fn vsMirror(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut {
-  return flake(ii, vi, u.mirrorViewProj);
+  return bead(ii, vi, u.mirrorViewProj, vec3f(1.0, -1.0, 1.0));
 }
 
-// Rounded-rect flake silhouette: > 1 outside.
-fn shapeMask(corner: vec2f) -> f32 {
-  return length(max(abs(corner) - vec2f(0.55), vec2f(0.0))) / 0.45;
+// Nearest point on the capsule's core segment -> disc coords in radii.
+fn discCoord(in: VSOut) -> vec2f {
+  return vec2f(in.local.x - clamp(in.local.x, -in.sweep.z, in.sweep.z), in.local.y);
 }
 
-fn shade(in: VSOut) -> vec3f {
+// ~1 px antialiased capsule edge; call before any discard (fwidth).
+fn coverage(q: vec2f) -> f32 {
+  let d = length(q);
+  return clamp((1.0 - d) / max(fwidth(d), 1e-4) + 0.5, 0.0, 1.0);
+}
+
+// Shading normal: form normal mixed with the bead's sphere normal (disc
+// coords + sqrt(1 - r^2) toward the camera), and pure sphere once displaced.
+fn beadNormal(in: VSOut, q: vec2f) -> vec3f {
+  let ax = in.sweep.xy;
+  let qw = (q.x * ax.x - q.y * ax.y) * u.camRight + (q.x * ax.y + q.y * ax.x) * u.camUp;
+  let toCam = normalize(u.camPos - in.center.xyz);
+  let sphereN = normalize(qw + toCam * sqrt(max(1.0 - dot(q, q), 0.0)) + toCam * 1e-4);
+  let m = mix(mix(in.formN, sphereN, u.beadiness), sphereN, in.sweep.w);
+  return select(sphereN, normalize(m), dot(m, m) > 1e-6);
+}
+
+fn shade(in: VSOut, N: vec3f) -> vec3f {
   let V = normalize(u.camPos - in.world);
-  // Form normal, no double-sided flip: back and interior grains seen through
-  // gaps must stay on the shadow side.
-  let N = normalize(in.normal);
+  // N leans on the form normal with no double-sided flip: back and interior
+  // grains seen through gaps must stay on the shadow side.
   let L = normalize(u.keyDir);
   let Hv = normalize(L + V);
   let ao = in.occl.x;
@@ -137,8 +182,8 @@ fn shade(in: VSOut) -> vec3f {
   let base = mix(vec3f(0.0, 0.16, 0.19), albedo, smoothstep(0.05, 0.8, dot(light, vec3f(1.0 / 3.0))));
   let diffuse = base * light * in.brightness * (1.0 - u.metallic);
 
-  // Low-roughness normalized Blinn on the form normal: bevel ridges catch a
-  // highlight line. Thin-film iridescence tints the specular only.
+  // Low-roughness normalized Blinn on the shading normal: bevel ridges catch
+  // a highlight line, loose beads a specular dot. Thin-film iridescence tints the specular only.
   let shin = mix(256.0, 12.0, u.roughness);
   let film = 0.5 + 0.5 * cos(6.28318 * (facing * 1.5 + in.seed * 0.35 + vec3f(0.0, 0.33, 0.67)));
   let specTint = mix(vec3f(1.0), albedo, u.metallic) * mix(vec3f(1.0), film * 1.6, u.iridescence);
@@ -156,14 +201,16 @@ fn shade(in: VSOut) -> vec3f {
   let fluid = toLinear(textureSampleLevel(fluidTex, samp, fluidUv, 0.0).rgb);
   let fluidLight = fluid * (base + fresnel) * u.envStrength;
 
-  // Shimmer: a seeded share of grains twinkle; fast grains glint brighter.
+  // Shimmer: a seeded share of beads flash briefly (sharp ~5% duty pulse,
+  // phase nudged by spin so moving beads flash off-beat), added on top of the
+  // shading so each flash is one bright bead; fast beads glint brighter.
   let glintPick = step(1.0 - u.twinkleShare, fract(in.seed * 13.7));
-  let twinkle = pow(max(sin(u.time * (2.0 + fract(in.seed * 7.1) * 7.0) + in.seed * 100.0), 0.0), 24.0);
-  let sparkle = glintPick * twinkle * 3.0;
+  let phase = u.time * (1.5 + fract(in.seed * 7.1) * 4.0) + in.seed * 100.0 + in.center.w;
+  let flash = glintPick * pow(max(sin(phase), 0.0), 64.0) * 4.0 * ao * shadow;
   let motionGlint = 1.0 + min(u.glintGain * in.speed, 3.0);
   let rim = toLinear(u.rimColor) * pow(1.0 - facing, 3.0) * 0.4 * ao;
 
-  var color = diffuse + specTint * spec * (1.0 + sparkle) * motionGlint + env + rim + fluidLight;
+  var color = diffuse + specTint * (spec * motionGlint + flash) + env + rim + fluidLight;
 
   let dist = length(u.camPos - in.world);
   let fogAmt = 1.0 - exp(-u.fogDensity * max(dist - u.fogStart, 0.0));
@@ -173,10 +220,16 @@ fn shade(in: VSOut) -> vec3f {
   return safe3(color);
 }
 
+// Coverage only softens the 1 px rim (premultiplied, no sorting): the bead
+// body stays opaque and depth-writing.
 @fragment
 fn fsMain(in: VSOut) -> @location(0) vec4f {
-  if (shapeMask(in.corner) > 1.0) { discard; }
-  return vec4f(shade(in) * u.opacity, u.opacity);
+  let q = discCoord(in);
+  let cov = coverage(q);
+  // Below the floor is never drawn (compute lands beads on it; safety).
+  if (cov <= 0.0 || in.world.y < u.floorY) { discard; }
+  let a = u.opacity * cov;
+  return vec4f(shade(in, beadNormal(in, q)) * a, a);
 }
 
 // shortcut: mirror grains reuse the real camera's view vector for shading,
@@ -184,7 +237,12 @@ fn fsMain(in: VSOut) -> @location(0) vec4f {
 // floor, revisit if the floor becomes a sharp mirror.
 @fragment
 fn fsMirror(in: VSOut) -> @location(0) vec4f {
-  if (shapeMask(in.corner) > 1.0 || in.world.y < u.floorY) { discard; }
-  return vec4f(shade(in) * u.opacity, u.opacity);
+  let q = discCoord(in);
+  let cov = coverage(q);
+  if (cov <= 0.0 || in.world.y < u.floorY) { discard; }
+  // Reflection dies out with the bead's height above the floor.
+  let fade = exp(-u.reflectionFalloff * max(in.center.y - u.floorY, 0.0));
+  let a = u.opacity * cov * fade;
+  return vec4f(shade(in, beadNormal(in, q)) * a, a);
 }
 `;

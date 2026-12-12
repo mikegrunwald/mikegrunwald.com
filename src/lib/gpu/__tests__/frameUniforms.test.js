@@ -53,8 +53,8 @@ describe('Frame uniform layout', () => {
 		expect(Array.from(out.slice(o, o + 3))).toEqual([1, 2, 3]);
 		expect(out[FRAME_LAYOUT.roughness[0]]).toBe(7);
 		expect(out[FRAME_LAYOUT.mirrorViewProj[0] + 15]).toBe(16);
-		// the light scalars fill the struct's last slot (no padding left)
-		expect(FRAME_LAYOUT.specStrength[0]).toBe(FRAME_UNIFORM_FLOATS - 1);
+		// the bead/reflection scalars fill the struct's last slot (no padding left)
+		expect(FRAME_LAYOUT.frameDt[0]).toBe(FRAME_UNIFORM_FLOATS - 1);
 	});
 
 	it('throws on a missing field', () => {

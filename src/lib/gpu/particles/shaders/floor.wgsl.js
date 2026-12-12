@@ -50,7 +50,9 @@ fn fsFloor(in: FloorOut) -> @location(0) vec4f {
   let V = normalize(u.camPos - in.world);
   let facing = clamp(V.y, 0.0, 1.0);
   let fres = 0.04 + 0.96 * pow(1.0 - facing, 5.0);
-  let gloss = u.floorGloss * mix(0.35, 1.0, fres);
+  // reflectionStrength scales only the mirrored beads (rgb and alpha); the
+  // mirror pass already fades them with height above the floor.
+  let gloss = u.floorGloss * mix(0.35, 1.0, fres) * u.reflectionStrength;
   let fluid = toLinear(textureSampleLevel(fluidTex, samp, clamp(uv, vec2f(0.0), vec2f(1.0)), 0.0).rgb);
 
   let dx = max(abs(in.world.x) - u.logoHalfWidth, 0.0);
