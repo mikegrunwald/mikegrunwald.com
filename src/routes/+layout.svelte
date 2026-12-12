@@ -49,6 +49,8 @@
 		// arriving somewhere new.
 		const returningHome = nav.to?.url?.pathname === '/' && homeScrollY != null;
 		if (lenis.current) {
+			// Lenis still has the previous page's height, and would clamp to it.
+			lenis.current.resize();
 			lenis.current.scrollTo(returningHome ? homeScrollY : 0, { immediate: true });
 		}
 		// Deliberately NOT cleared here. beforeNavigate captures the position on
