@@ -10,7 +10,7 @@ client: Patreon
 role: Senior Design Engineer
 year: 2022
 media:
-  - https://assets.mikegrunwald.com/video/1765733273535-Patreon_CaseStudy_Rough1.mp4
+  - https://assets.mikegrunwald.com/video/patreon-case-study-web.mp4
   - https://assets.mikegrunwald.com/video/1765859618469-Screen_Recording_2025-11-05_at_2.30.37_PM.mov
   - /uploads/single-product-ui.png
   - https://assets.mikegrunwald.com/video/1765837444175-patreon-nice-nav.mp4

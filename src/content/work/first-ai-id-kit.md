@@ -12,8 +12,8 @@ client: Accenture Song
 role: Senior Frontend Developer
 year: 2024
 media:
-  - https://assets.mikegrunwald.com/video/1786847876870-mydm.mp4
-  - https://assets.mikegrunwald.com/video/1786847876870-mydm.mp4
+  - https://assets.mikegrunwald.com/video/first-ai-id-kit-web-1080p.mp4
+  - https://assets.mikegrunwald.com/video/first-ai-id-kit-web-1080p.mp4
   - https://assets.mikegrunwald.com/images/1786847952053-1741375117096.gif
   - /uploads/mydm-intro.jpg
 teaser: /video/teasers/first-ai-id-kit.mp4
