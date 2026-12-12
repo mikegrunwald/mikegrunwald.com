@@ -16,7 +16,17 @@
 // The canvas is non-sRGB (bgra8unorm), so AgX's display-encoded output goes
 // out as-is. Runs through fluid/passes.js createPass, whose shared vertex
 // reads `uniforms.texelSize`.
-export const HERO_FINISH_FRAG = /* wgsl */ `
+// heroFinishFrag(true) (desktop, where the lens can run) also blends the DOF
+// gather layer (half res, bilinear) over the sharp scene by each pixel's own
+// CoC from the depth buffer (same size as this target): a low-res CoC would
+// feather the logo's edge, where depth-1 background sits at max CoC. dof.cocScale
+// 0 = lens off. The bloom chain reads the sharp scene: it is quarter res and
+// far wider than the max CoC, so only out-of-focus highlights bloom a touch more.
+import { COMMON_WGSL } from './common.wgsl.js';
+import { DOF_STRUCT_WGSL, dofMath } from './dof.wgsl.js';
+
+export const heroFinishFrag = (dof) => /* wgsl */ `
+${DOF_STRUCT_WGSL}
 struct Uniforms {
   texelSize: vec2f,
   bloomIntensity: f32,
@@ -25,12 +35,21 @@ struct Uniforms {
   saturation: f32,
   halation: f32,
   chromaticAberration: f32, // radial offset, fraction of the centre distance
+  dof: Dof,
 };
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var sceneTex: texture_2d<f32>;
 @group(0) @binding(2) var bloomTex: texture_2d<f32>;
 @group(0) @binding(3) var haloTex: texture_2d<f32>;
-@group(0) @binding(4) var linearSampler: sampler;
+${
+	dof
+		? `@group(0) @binding(4) var dofTex: texture_2d<f32>;
+@group(0) @binding(5) var depthTex: texture_depth_2d;
+@group(0) @binding(6) var linearSampler: sampler;
+${COMMON_WGSL}
+${dofMath('uniforms.dof')}`
+		: '@group(0) @binding(4) var linearSampler: sampler;'
+}
 
 // Minimal AgX (Benjamin Wrensch's fit of the Blender AgX base contrast curve,
 // inset/outset matrices; column-major like GLSL mat3).
@@ -63,9 +82,10 @@ fn agx(c: vec3f) -> vec3f {
 const HALATION_TINT = vec3f(1.0, 0.32, 0.12);
 
 // Tone-mapped premultiplied colour at uv (textureSampleLevel: called in a
-// branch and per CA channel).
-fn shade(uv: vec2f) -> vec4f {
-  let s = textureSampleLevel(sceneTex, linearSampler, uv, 0.0);
+// branch and per CA channel); dofW blends in the DOF layer.
+fn shade(uv: vec2f, dofW: f32) -> vec4f {
+  var s = textureSampleLevel(sceneTex, linearSampler, uv, 0.0);
+  ${dof ? 'if (dofW > 0.0) { s = mix(s, textureSampleLevel(dofTex, linearSampler, uv, 0.0), dofW); }' : ''}
   let halo = dot(textureSampleLevel(haloTex, linearSampler, uv, 0.0).rgb, vec3f(0.2126, 0.7152, 0.0722));
   let b = textureSampleLevel(bloomTex, linearSampler, uv, 0.0).rgb * uniforms.bloomIntensity;
   let gain = exp2(uniforms.exposure);
@@ -79,12 +99,21 @@ fn shade(uv: vec2f) -> vec4f {
 
 @fragment
 fn fsMain(in: VSOut) -> @location(0) vec4f {
-  var o = shade(in.vUv);
+  var dofW = 0.0;
+  ${
+		dof
+			? `if (uniforms.dof.cocScale > 0.0) {
+    let p = min(vec2i(in.position.xy), vec2i(textureDimensions(depthTex)) - vec2i(1));
+    dofW = smoothstep(SHARP, SHARP + 1.5, cocAt(linearZ(textureLoad(depthTex, p, 0))));
+  }`
+			: ''
+	}
+  var o = shade(in.vUv, dofW);
   let ca = uniforms.chromaticAberration;
   if (ca > 0.0) {
     let d = in.vUv - vec2f(0.5);
-    o.r = shade(vec2f(0.5) + d * (1.0 + ca)).r;
-    o.b = shade(vec2f(0.5) + d * (1.0 - ca)).b;
+    o.r = shade(vec2f(0.5) + d * (1.0 + ca), dofW).r;
+    o.b = shade(vec2f(0.5) + d * (1.0 - ca), dofW).b;
   }
   let v = 1.0 - uniforms.vignette * smoothstep(0.35, 1.0, length(in.vUv - vec2f(0.5)) * 1.3);
   return vec4f(o.rgb * v, o.a);

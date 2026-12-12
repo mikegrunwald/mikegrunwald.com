@@ -31,6 +31,21 @@ export function focusSlab({ eye, forward, halfWidth, halfHeight, halfDepth }) {
 
 export const DOF_UNIFORM_FLOATS = 8;
 
+// DOF tile edge in half-res texels (dof.wgsl.js). Its 3x3 neighbourhood must
+// cover the max CoC reach: 2 * DOF_TILE target px >= maxCoc (16 at DPR 2).
+export const DOF_TILE = 8;
+
+// DOF target sizes for a w x h scene target: half res (CoC + gather) and the
+// tile grid over the half-res texels.
+export function dofTargetSizes(w, h) {
+	const hw = Math.max(1, w >> 1);
+	const hh = Math.max(1, h >> 1);
+	return {
+		half: [hw, hh],
+		tile: [Math.ceil(hw / DOF_TILE), Math.ceil(hh / DOF_TILE)]
+	};
+}
+
 // Uniform layout (dof.wgsl.js): texelSize.xy, near, far, focus, band,
 // cocScale, maxCoc. aperture = lens diameter in box heights; cocScale turns
 // the thin-lens |D-F|/D into device px on the focus plane. maxCssPx caps the

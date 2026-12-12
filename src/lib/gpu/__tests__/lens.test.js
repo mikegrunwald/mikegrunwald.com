@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { DEG, fitCamera } from '../particles/camera.js';
-import { linearDepth, cocPx, packDof, DOF_UNIFORM_FLOATS } from '../particles/lens.js';
+import {
+	linearDepth,
+	cocPx,
+	packDof,
+	DOF_UNIFORM_FLOATS,
+	DOF_TILE,
+	dofTargetSizes
+} from '../particles/lens.js';
 
 const ASPECT = 1.153594844873037;
 const canvas = { width: 1456, height: 835 };
@@ -84,5 +91,16 @@ describe('hero lens (DOF) math', () => {
 		expect(u[6]).toBe(0);
 		const bad = lens({ ...cam, eye: [NaN, 0, 0] });
 		expect([...bad].every(Number.isFinite)).toBe(true);
+	});
+
+	it('sizes the half-res DOF targets and a tile grid covering every half texel', () => {
+		const { half, tile } = dofTargetSizes(2521, 1361);
+		expect(half).toEqual([1260, 680]);
+		expect(tile[0] * DOF_TILE).toBeGreaterThanOrEqual(half[0]);
+		expect((tile[0] - 1) * DOF_TILE).toBeLessThan(half[0]);
+		expect(tile[1]).toBe(Math.ceil(680 / DOF_TILE));
+		expect(dofTargetSizes(1, 1)).toEqual({ half: [1, 1], tile: [1, 1] });
+		// the gather's 3x3 tile early-out must cover the max CoC reach at DPR 2
+		expect(2 * DOF_TILE).toBeGreaterThanOrEqual(lens(cam)[7]);
 	});
 });

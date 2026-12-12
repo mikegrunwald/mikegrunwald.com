@@ -3,23 +3,23 @@
 //   1. reflection: mirrored grains -> reflection target (own depth)
 //   2. main: grains (opaque, depth write) then floor (blended, depth write
 //      for the DOF CoC; it draws last, so it occludes nothing)
-//   3. lens (desktop, bloom on, aperture > 0): DOF gather at half res from
-//      main + main depth, composited back by CoC into the full-res lens target
+//   3. lens (desktop, bloom on, aperture > 0): half-res CoC, tile max, and a
+//      half-res DOF gather that skips tiles with nothing blurry (dof.wgsl.js)
 //   4. bloom: prefilter + down/up chain (fluid's shaders via passes.js) on the
-//      DOF'd scene; halation is the chain's wide part (b2 after up2)
-//   5. finish: scene + bloom + halation -> AgX -> CA -> vignette -> output
-//      (composited by the scene)
+//      sharp scene; halation is the chain's wide part (b2 after up2)
+//   5. finish: scene (+ DOF layer by per-pixel CoC) + bloom + halation -> AgX
+//      -> CA -> vignette -> output (composited by the scene)
 // Grain pipelines also bind the scene's static per-grain attrib buffer
 // (binding 4: baked ao/shadow/depthFrac from volume.js); the 64 B particle
 // layout and the compute pass are untouched.
 import { GRAINS_WGSL } from './shaders/grains.wgsl.js';
 import { FLOOR_WGSL } from './shaders/floor.wgsl.js';
-import { HERO_FINISH_FRAG } from './shaders/finish.wgsl.js';
-import { DOF_GATHER_FRAG, DOF_COMPOSITE_FRAG } from './shaders/dof.wgsl.js';
+import { heroFinishFrag } from './shaders/finish.wgsl.js';
+import { DOF_COC_FRAG, DOF_TILE_FRAG, DOF_GATHER_FRAG } from './shaders/dof.wgsl.js';
 import { BLOOM_PREFILTER_FRAG, BLOOM_BLUR_FRAG } from '../fluid/shaders/post.wgsl.js';
 import { createTarget, createPass, runPass, clearPassCaches } from '../fluid/passes.js';
 import { FRAME_UNIFORM_BYTES } from './frameUniforms.js';
-import { packDof, DOF_UNIFORM_FLOATS } from './lens.js';
+import { packDof, DOF_UNIFORM_FLOATS, dofTargetSizes } from './lens.js';
 
 const COLOR = 'rgba16float';
 const DEPTH = 'depth24plus';
@@ -74,6 +74,14 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 			targetFormat: COLOR,
 			...(blend ? { blend } : {})
 		});
+	const dofPass = (label, fragment, samplerTypes, targetFormat) =>
+		createPass(device, {
+			label,
+			fragment,
+			uniformSize: DOF_UNIFORM_FLOATS * 4,
+			samplerTypes,
+			targetFormat
+		});
 	const passes = {
 		prefilter: createPass(device, {
 			label: 'hero-bloom-prefilter',
@@ -90,26 +98,15 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		// DOF only runs where the lens does (bloom: desktop).
 		...(bloom
 			? {
-					dofGather: createPass(device, {
-						label: 'hero-dof-gather',
-						fragment: DOF_GATHER_FRAG,
-						uniformSize: DOF_UNIFORM_FLOATS * 4,
-						samplerTypes: [],
-						targetFormat: COLOR
-					}),
-					dofComposite: createPass(device, {
-						label: 'hero-dof-composite',
-						fragment: DOF_COMPOSITE_FRAG,
-						uniformSize: DOF_UNIFORM_FLOATS * 4,
-						samplerTypes: ['linear'],
-						targetFormat: COLOR
-					})
+					dofCoc: dofPass('hero-dof-coc', DOF_COC_FRAG, ['linear'], 'rg16float'),
+					dofTile: dofPass('hero-dof-tile', DOF_TILE_FRAG, [], 'r16float'),
+					dofGather: dofPass('hero-dof-gather', DOF_GATHER_FRAG, ['linear'], COLOR)
 				}
 			: {}),
 		finish: createPass(device, {
 			label: 'hero-finish',
-			fragment: HERO_FINISH_FRAG,
-			uniformSize: 32,
+			fragment: heroFinishFrag(bloom),
+			uniformSize: 64,
 			samplerTypes: ['linear'],
 			targetFormat: COLOR
 		})
@@ -123,7 +120,7 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		up2: new Float32Array(4),
 		up1: new Float32Array(4)
 	};
-	const finishU = new Float32Array(8);
+	const finishU = new Float32Array(16); // finish params, then the DOF block
 	const dofU = new Float32Array(DOF_UNIFORM_FLOATS);
 
 	let t = null;
@@ -134,7 +131,7 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 
 	function destroyTargets() {
 		if (!t) return;
-		for (const target of [t.main, t.reflection, t.output, t.dof, t.lens, ...t.bloom])
+		for (const target of [t.main, t.reflection, t.output, t.dofCoc, t.dofTile, t.dof, ...t.bloom])
 			target?.destroy();
 		t.mainDepth.destroy();
 		t.reflectionDepth.destroy();
@@ -149,6 +146,7 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		const rh = Math.max(1, Math.round(h * reflectionScale));
 		const bw = Math.max(1, w >> 2);
 		const bh = Math.max(1, h >> 2);
+		const dofSize = dofTargetSizes(w, h);
 		t = {
 			w,
 			h,
@@ -167,10 +165,13 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 			),
 			output: createTarget(device, w, h, COLOR, 'hero-output'),
 			// Lens targets only where the lens can run (bloom: desktop).
-			dof: bloom
-				? createTarget(device, Math.max(1, w >> 1), Math.max(1, h >> 1), COLOR, 'hero-dof')
-				: null,
-			lens: bloom ? createTarget(device, w, h, COLOR, 'hero-lens') : null
+			...(bloom
+				? {
+						dofCoc: createTarget(device, ...dofSize.half, 'rg16float', 'hero-dof-coc'),
+						dofTile: createTarget(device, ...dofSize.tile, 'r16float', 'hero-dof-tile'),
+						dof: createTarget(device, ...dofSize.half, COLOR, 'hero-dof')
+					}
+				: {})
 		};
 		t.mainDepthView = t.mainDepth.createView();
 		t.reflectionDepthView = t.reflectionDepth.createView();
@@ -226,16 +227,22 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 
 	function applyDof(encoder, lens) {
 		packDof(dofU, { ...lens, width: t.w, height: t.h });
-		runPass(device, encoder, passes.dofGather, {
-			target: t.dof,
+		runPass(device, encoder, passes.dofCoc, {
+			target: t.dofCoc,
 			uniforms: dofU,
 			textureViews: [t.main.view, t.mainDepthView],
 			loadOp: 'clear'
 		});
-		runPass(device, encoder, passes.dofComposite, {
-			target: t.lens,
+		runPass(device, encoder, passes.dofTile, {
+			target: t.dofTile,
 			uniforms: dofU,
-			textureViews: [t.main.view, t.dof.view, t.mainDepthView],
+			textureViews: [t.dofCoc.view],
+			loadOp: 'clear'
+		});
+		runPass(device, encoder, passes.dofGather, {
+			target: t.dof,
+			uniforms: dofU,
+			textureViews: [t.main.view, t.dofCoc.view, t.dofTile.view],
 			loadOp: 'clear'
 		});
 	}
@@ -347,8 +354,7 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		const useBloom = bloom && bloomIntensity > 0;
 		const useDof = useBloom && lens?.aperture > 0;
 		if (useDof) applyDof(encoder, lens);
-		const sceneView = useDof ? t.lens.view : t.main.view;
-		if (useBloom) applyBloom(encoder, bloomThreshold, sceneView);
+		if (useBloom) applyBloom(encoder, bloomThreshold, t.main.view);
 
 		finishU[0] = 1 / t.w;
 		finishU[1] = 1 / t.h;
@@ -359,10 +365,14 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		finishU[6] = useBloom && Number.isFinite(halation) ? Math.max(halation, 0) : 0;
 		finishU[7] =
 			useBloom && Number.isFinite(chromaticAberration) ? Math.max(chromaticAberration, 0) : 0;
+		if (useDof) finishU.set(dofU, 8);
+		else finishU.fill(0, 8); // dof.cocScale 0: lens off
+		const views = [t.main.view, t.bloom[1].view, t.bloom[2].view];
+		if (bloom) views.push(t.dof.view, t.mainDepthView);
 		runPass(device, encoder, passes.finish, {
 			target: t.output,
 			uniforms: finishU,
-			textureViews: [sceneView, t.bloom[1].view, t.bloom[2].view],
+			textureViews: views,
 			loadOp: 'clear'
 		});
 	}
