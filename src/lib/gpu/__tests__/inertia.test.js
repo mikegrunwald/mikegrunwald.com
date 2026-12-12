@@ -1,21 +1,16 @@
 import { describe, it, expect } from 'vitest';
-import { inertiaTarget, stepSpring, teaserPose, mirrorPose } from '../carousel/inertia.js';
+import { wholeTurns, stepSpring, teaserPose, mirrorPose } from '../carousel/inertia.js';
 
 const DEG = Math.PI / 180;
 
-describe('inertiaTarget', () => {
-	const gains = { velocityGain: 0.163, maxVelocityBoost: 2.28 };
+const TAU = Math.PI * 2;
 
-	it('is signed and saturates at +-1', () => {
-		expect(inertiaTarget({ ...gains, velocity: 1000 })).toBe(1);
-		expect(inertiaTarget({ ...gains, velocity: -1000 })).toBe(-1);
-		expect(inertiaTarget({ ...gains, velocity: 7 })).toBeCloseTo((7 * 0.163) / 2.28, 10);
-	});
-
-	it('is 0 without a velocity or without any boost', () => {
-		expect(inertiaTarget({ ...gains, velocity: undefined })).toBe(0);
-		expect(inertiaTarget({ velocity: 0, velocityGain: 0.163, maxVelocityBoost: 0 })).toBe(0);
-		expect(inertiaTarget({ velocity: 5, velocityGain: 0.163, maxVelocityBoost: 0 })).toBe(0);
+describe('wholeTurns', () => {
+	it('is the turns a runway wrap takes off the angle, and 0 for ordinary scrolling', () => {
+		expect(wholeTurns(-TAU + 0.3)).toBeCloseTo(-TAU, 10);
+		expect(wholeTurns(2 * TAU - 0.3)).toBeCloseTo(2 * TAU, 10);
+		expect(wholeTurns(0.5)).toBeCloseTo(0, 10);
+		expect(wholeTurns(-0.5)).toBeCloseTo(0, 10);
 	});
 });
 
@@ -33,6 +28,18 @@ describe('stepSpring', () => {
 		const { state, seen } = run({ s: 1, v: 0 }, { target: 0 }, 5);
 		expect(Math.min(...seen)).toBeLessThan(-0.02);
 		expect(state.s).toBeCloseTo(0, 4);
+	});
+
+	it('glides further past the end of a faster spin', () => {
+		// A ring trailing the scroll at a steady speed, when the scroll stops dead.
+		const glide = (speed) => {
+			const lag = (2 * 0.65 * speed) / Math.sqrt(12);
+			const opts = { target: 0, stiffness: 12, damping: 0.65 };
+			const { state, seen } = run({ s: -lag, v: speed }, opts, 6);
+			expect(state.s).toBeCloseTo(0, 3);
+			return Math.max(...seen);
+		};
+		expect(glide(6)).toBeGreaterThan(glide(2) * 2.5);
 	});
 
 	it('does not overshoot when critically damped', () => {

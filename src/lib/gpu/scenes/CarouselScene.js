@@ -126,7 +126,7 @@ import {
 	CAROUSEL_MIRROR_VERTEX,
 	CAROUSEL_MIRROR_FRAGMENT
 } from '../carousel/shaders/carousel.wgsl.js';
-import { inertiaTarget, stepSpring, teaserPose, mirrorPose } from '../carousel/inertia.js';
+import { wholeTurns, stepSpring, teaserPose, mirrorPose } from '../carousel/inertia.js';
 import { computeQuadGeometry } from '../carousel/quadGeometry.js';
 import { videoCorners } from '../carousel/planeProjection.js';
 import { composeRotation } from '../carousel/scrollModel.js';
@@ -174,11 +174,9 @@ export class CarouselScene {
 		this.preRoll = 0;
 		this.rotation = 0; // Task 4
 		this.velocitySmoothed = 0; // Task 5
-		// Signed spin inertia (1 = full speed), driving lift and tilt. See inertia.js.
-		this.inertia = { s: 0, v: 0 };
-		// Counts down after a runway wrap, during which incoming velocity samples
-		// are ignored so the last good value carries through the seam.
-		this._holdVelocityFrames = 0;
+		// The ring as drawn: angle `s` (radians) and speed `v`, sprung toward
+		// `rotation`, which is where the scroll wants it. See inertia.js.
+		this.ring = { s: 0, v: 0 };
 		// Seconds elapsed since the section last activated, advanced by update()
 		// while active. Drives each plane's staggered slide-in past its own delay;
 		// reset to 0 in setActive so re-entering the section replays the cascade.
@@ -292,9 +290,8 @@ export class CarouselScene {
 			// 0.1 turns. Raising this makes the ring visibly accelerate into the
 			// pin; lowering it makes it stall.
 			preRollTurns: 0.1,
-			// All three tuned in the debug panel. velocityGain/maxVelocityBoost are
-			// rounded from the raw slider floats (0.16304…, 2.28260…).
-			velocityGain: 0.163,
+			// How far the ring pushes outward at full speed, and how quickly. Both
+			// tuned in the debug panel.
 			velocitySmoothing: 3, // per-second lerp rate, Task 5
 			maxVelocityBoost: 2.28,
 
@@ -306,9 +303,12 @@ export class CarouselScene {
 			inertiaLift: 0.35,
 			inertiaTurn: 14,
 			inertiaSwing: 5,
-			// Spring behind all three. Damping is a ratio: below 1 overshoots on stop.
-			inertiaStiffness: 40,
-			inertiaDamping: 0.6,
+			// Spring pulling the ring toward the scroll. Lower stiffness is a heavier
+			// ring that glides further. Damping is a ratio: below 1 swings past and back.
+			inertiaStiffness: 8,
+			inertiaDamping: 0.7,
+			// Ring speed (radians per second) that counts as fast.
+			inertiaFullSpeed: 2.5,
 			// Reflection opacity at the floor, fade per teaser height, and blur radius
 			// per world unit of height above the floor.
 			reflectionStrength: 0.8,
@@ -614,7 +614,7 @@ export class CarouselScene {
 			// `n` rather than the item's own captured `count`, so the angular
 			// spacing and the radius above are always derived from the same
 			// number — they would silently disagree if the two ever drifted.
-			const angle = this.rotation + (item.index / n) * Math.PI * 2;
+			const angle = this.ring.s + (item.index / n) * Math.PI * 2;
 			// Staggered slide-in: eased 0..1 weight for THIS plane, advancing once
 			// the shared clock passes the plane's own delay (assigned left→right in
 			// setActive). At weight 0 the plane sits `entranceSlide` to the left and
@@ -639,7 +639,7 @@ export class CarouselScene {
 			// lifted teasers back toward the camera.
 			const yaw = Math.atan2(camera.position.x - x, camera.position.z - z);
 			const pose = teaserPose({
-				s: this.inertia.s,
+				s: this.spin,
 				yaw,
 				hoverScale,
 				halfH: geo.videoHalfY,
@@ -728,38 +728,19 @@ export class CarouselScene {
 	}
 
 	updateRotation() {
-		this.rotation = composeRotation({
+		const rotation = composeRotation({
 			preRoll: this.preRoll,
 			progress: this.progress,
 			rotationsPerScroll: this.params.rotationsPerScroll,
 			preRollTurns: this.params.preRollTurns
 		});
+		this.ring.s += wholeTurns(rotation - this.rotation);
+		this.rotation = rotation;
 	}
 
-	setVelocity(v) {
-		// Same finite guard as setProgress, for a sharper reason: a NaN here is
-		// STICKY. update() does `velocitySmoothed += (target - velocitySmoothed) *
-		// rate`, and once velocitySmoothed is NaN no later finite value can ever
-		// pull it back. layout() would then see a NaN radius and hide every mesh
-		// on every subsequent frame — the ring would go dark permanently, with no
-		// recovery short of a reload. Dropping the bad sample keeps the last good
-		// velocity instead.
-		if (!Number.isFinite(v)) return;
-		// Across a runway wrap Lenis's own velocity collapses to 0, because its
-		// `immediate` scrollTo calls reset(). Ignoring samples for a couple of
-		// frames HOLDS the last good value instead, so the radius boost sails
-		// through the seam. Forcing it to 0 here (as this used to) made the ring
-		// visibly spring inward and back out at exactly the moment the user was
-		// scrolling fast enough to notice.
-		if (this._holdVelocityFrames > 0) return;
-		this._targetVelocity = v; // Task 5
-	}
-
-	// Called by the layout's runway-wrap handler immediately before it teleports
-	// the scroll position, so the teleport's bogus velocity readings are ignored
-	// rather than driving the radius boost.
-	holdVelocity() {
-		this._holdVelocityFrames = 2;
+	// The ring's speed as a smooth -1..1, where +-1 is flat out.
+	get spin() {
+		return Math.tanh(this.ring.v / this.params.inertiaFullSpeed);
 	}
 
 	// Returns the item index under the pointer, or null. Early-returns off-pin so
@@ -986,7 +967,7 @@ export class CarouselScene {
 		const playing = selectPlayingTeasers({
 			planeCount: this.items.length,
 			teaserCount: this.teasers.length,
-			rotation: this.rotation,
+			rotation: this.ring.s,
 			fovDeg: camera.fov,
 			aspect
 		});
@@ -1006,36 +987,23 @@ export class CarouselScene {
 		const dt = Math.min((now - (this._lastFrameTime ?? now)) / 1000, 0.033);
 		this._lastFrameTime = now;
 
-		// Lenis's `velocity` (fed via setVelocity, either scroll direction) drives
-		// an outward radius boost. Magnitude only — direction already lives in
-		// `rotation` (setProgress) — clamped so a hard flick can't explode the
-		// ring outward past maxVelocityBoost.
-		if (this._holdVelocityFrames > 0) this._holdVelocityFrames -= 1;
-		// `_targetVelocity` is frozen at its last good value while the hold is
-		// counting down (see setVelocity), so this needs no special case — the
-		// boost simply keeps easing toward wherever it was already headed.
-		const target = Math.min(
-			Math.abs(this._targetVelocity ?? 0) * this.params.velocityGain,
-			this.params.maxVelocityBoost
-		);
-		// Frame-rate-independent exponential ease toward target. Eases back to 0
-		// automatically once Lenis's own velocity settles to 0 at rest — no
-		// separate "return to rest" branch needed.
-		const rate = 1 - Math.exp(-this.params.velocitySmoothing * dt);
-		this.velocitySmoothed += (target - this.velocitySmoothed) * rate;
-
-		// Reads the same held `_targetVelocity` as the push above, so a runway wrap
-		// cannot jolt it.
-		this.inertia = stepSpring(this.inertia, {
-			target: inertiaTarget({
-				velocity: this._targetVelocity,
-				velocityGain: this.params.velocityGain,
-				maxVelocityBoost: this.params.maxVelocityBoost
-			}),
+		// Off screen, and on the first frame after activating, the ring sits exactly
+		// where the scroll is. Otherwise restoring a scroll position would spin it.
+		if (!this.active || this._entranceClock === 0) {
+			this.ring = { s: this.rotation, v: 0 };
+		}
+		this.ring = stepSpring(this.ring, {
+			target: this.rotation,
 			stiffness: this.params.inertiaStiffness,
 			damping: this.params.inertiaDamping,
 			dt
 		});
+
+		// Outward radius push with speed, either direction. Frame-rate-independent
+		// ease, which returns to 0 as the ring comes to rest.
+		const target = Math.abs(this.spin) * this.params.maxVelocityBoost;
+		const rate = 1 - Math.exp(-this.params.velocitySmoothing * dt);
+		this.velocitySmoothed += (target - this.velocitySmoothed) * rate;
 
 		// Advance the entrance clock only while active. Frozen when inactive so the
 		// cascade always starts from 0 on the NEXT activation (setActive resets it

@@ -184,7 +184,6 @@
 		if (wrapped === null) return;
 
 		wrappingRunway = true;
-		carouselScene?.holdVelocity();
 		// MUST go through Lenis, not window.scrollTo: Lenis owns the scroll
 		// position under `root: true` and would smoothly animate straight back to
 		// where it was. `immediate` skips its easing; `force` overrides any
@@ -197,8 +196,7 @@
 		// targetScroll directly gets overwritten on the next frame, because the
 		// running animate.fromTo still interpolates toward its captured target.
 		// A wheel/trackpad flick re-establishes velocity on the next input event
-		// (~1 frame); holdVelocity above keeps the RING steady across that blip
-		// so the seam doesn't also dip the radius boost.
+		// (~1 frame), and the ring's own momentum carries it across that blip.
 		lenis.current?.scrollTo(wrapped, { immediate: true, force: true });
 		// Release on the next frame rather than synchronously — the scrollTo
 		// above re-enters ScrollTrigger.update() before it returns.
@@ -249,7 +247,6 @@
 		// from). Safe to call even before any ScrollTrigger instances exist —
 		// it's a no-op walk over an empty list.
 		ScrollTrigger.update();
-		carouselScene?.setVelocity(lenis.velocity); // Task 5 consumes this
 	});
 
 	// The canvas is `position: fixed; width: 100vw; height: 100dvh` — its box is

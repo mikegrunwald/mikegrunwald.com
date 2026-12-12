@@ -1,15 +1,14 @@
-// Scroll-driven inertia for the carousel ring: the faster it spins, the more
-// the teasers lift off the floor and swing. Pure math, no GPU imports, so it runs
-// in the node vitest environment.
+// Inertia for the carousel ring. The ring is a weight on a spring, pulled toward
+// the angle the scroll asks for. Its own speed then lifts and swings the teasers.
+// Pure math, no GPU imports, so it runs in the node vitest environment.
 
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const TAU = Math.PI * 2;
 
-// Signed spring target. Saturates at the same velocity as the ring's outward
-// push (velocityGain / maxVelocityBoost), so lift and push peak together.
-export function inertiaTarget({ velocity, velocityGain, maxVelocityBoost }) {
-	const t = (velocity * velocityGain) / maxVelocityBoost;
-	// Covers a missing velocity and maxVelocityBoost 0 (NaN or Infinity).
-	return Number.isFinite(t) ? clamp(t, -1, 1) : 0;
+// Whole turns contained in a change of angle. A runway wrap moves the scroll's
+// angle by one; moving the ring by the same amount looks identical, and stops
+// the spring from unwinding the ring the long way round.
+export function wholeTurns(delta) {
+	return Math.round(delta / TAU) * TAU;
 }
 
 // One step of a damped spring. `damping` is the damping RATIO: below 1 it
@@ -22,7 +21,7 @@ export function stepSpring({ s, v }, { target, stiffness, damping, dt }) {
 	return Number.isFinite(nextS) && Number.isFinite(nextV) ? { s: nextS, v: nextV } : { s, v };
 }
 
-// Height and angles (radians, YXZ order) of a teaser for spring state `s`.
+// Height and angles (radians, YXZ order) of a teaser at spin `s`, from -1 to 1 (full speed).
 // `yaw` is the angle that faces the viewer.
 //
 // There is deliberately no roll: the bottom edge stays parallel to the floor,

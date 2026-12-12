@@ -359,7 +359,6 @@ export async function maybeCreatePanel({
 		carousel.addBinding(proxy, 'gradientMid', { min: 0, max: 1, step: 0.005 });
 		carousel.addBinding(proxy, 'rotationsPerScroll', { min: 0.25, max: 4 });
 		carousel.addBinding(proxy, 'preRollTurns', { min: 0, max: 1, step: 0.01 });
-		carousel.addBinding(proxy, 'velocityGain', { min: 0, max: 3 });
 		carousel.addBinding(proxy, 'velocitySmoothing', { min: 0.5, max: 20 });
 		carousel.addBinding(proxy, 'maxVelocityBoost', { min: 0, max: 5 });
 		// Spin inertia and floor reflection. See CarouselScene.params for units.
@@ -367,8 +366,9 @@ export async function maybeCreatePanel({
 		carousel.addBinding(proxy, 'inertiaLift', { min: 0, max: 1.5, step: 0.01 });
 		carousel.addBinding(proxy, 'inertiaTurn', { min: -45, max: 45, step: 0.5 });
 		carousel.addBinding(proxy, 'inertiaSwing', { min: -20, max: 30, step: 0.5 });
-		carousel.addBinding(proxy, 'inertiaStiffness', { min: 5, max: 150, step: 1 });
+		carousel.addBinding(proxy, 'inertiaStiffness', { min: 2, max: 60, step: 1 });
 		carousel.addBinding(proxy, 'inertiaDamping', { min: 0.1, max: 1.5, step: 0.05 });
+		carousel.addBinding(proxy, 'inertiaFullSpeed', { min: 0.5, max: 10, step: 0.1 });
 		carousel.addBinding(proxy, 'reflectionStrength', { min: 0, max: 2, step: 0.01 });
 		carousel.addBinding(proxy, 'reflectionFalloff', { min: 0, max: 10, step: 0.1 });
 		carousel.addBinding(proxy, 'reflectionBlur', { min: 0, max: 0.2, step: 0.005 });
