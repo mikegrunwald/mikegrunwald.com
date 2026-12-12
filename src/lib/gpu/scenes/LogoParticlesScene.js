@@ -487,6 +487,8 @@
 //    `fixedSize` — both of those use `engine.getCanvasSize()` (DEVICE px,
 //    already DPR-scaled, per engine.js's own resolution notes) purely for
 //    visual sharpness, matching FluidScene's `curtainsTexture` sizing.
+//    [Perf pass: the render size is now capped at min(dpr, 1.5) x CSS —
+//    heroQuality.js postSize, see resizeRenderer().]
 //    Feeding NDC coordinates (already resolution-independent, computed in
 //    the vertex shader from the CSS-px ratio above) into a DEVICE-px-sized
 //    render target is exactly how the old projected Plane behaved too (its
@@ -540,6 +542,7 @@ import {
 	projectToCss
 } from '../particles/camera.js';
 import { packFrame, FRAME_UNIFORM_FLOATS } from '../particles/frameUniforms.js';
+import { postSize, POST_MAX_DPR } from '../particles/heroQuality.js';
 
 // Safety valve (2026-07-17): see the header block above this file's imports
 // in git history; `?pcount=N` is clamped so a query string can't request an
@@ -571,7 +574,10 @@ struct VSOutput {
 };
 
 @fragment fn main(fsInput: VSOutput) -> @location(0) vec4f {
-  return textureSample(particlesTexture, defaultSampler, fsInput.uv);
+  // The output is smaller than the canvas (render-scale cap) and the default
+  // sampler repeats: clamp half a texel in so the edges never wrap.
+  let h = 0.5 / vec2f(textureDimensions(particlesTexture));
+  return textureSample(particlesTexture, defaultSampler, clamp(fsInput.uv, h, vec2f(1.0) - h));
 }
 `;
 
@@ -815,22 +821,21 @@ export class LogoParticlesScene {
 			}
 		});
 
-		const { width: devW, height: devH } = engine.getCanvasSize();
 		this.renderer = createHeroRenderer(engine.device, {
 			reflectionScale: isMobile ? 0.25 : 0.5,
 			bloom: !isMobile
 		});
-		this.renderer.resize(devW, devH);
-
+		// Placeholder size: resizeRenderer() aliases the renderer output.
 		this.particlesCompositeTexture = new Texture(engine.curtains, {
 			label: 'logo-particles-composite',
 			name: 'particlesTexture',
 			format: 'rgba16float',
-			fixedSize: { width: devW, height: devH },
+			fixedSize: { width: 1, height: 1 },
 			autoDestroy: false
 		});
 		this.particlesCompositeTexture.texture?.destroy();
-		this.particlesCompositeTexture.copyGPUTexture(this.renderer.outputTexture);
+		this.postMaxDpr = POST_MAX_DPR;
+		this.resizeRenderer();
 
 		this.compositePlane = new FullscreenPlane(engine.curtains, {
 			label: 'logo-particles-composite',
@@ -862,12 +867,19 @@ export class LogoParticlesScene {
 				const fresh = this.fluidScene?.sim?.velocitySharedTexture;
 				if (fresh) this.fluidVelocityTexture.copyGPUTexture(fresh.texture);
 			}
-			const { width: w, height: h } = engine.getCanvasSize();
-			this.renderer.resize(w, h);
-			this.particlesCompositeTexture.copyGPUTexture(this.renderer.outputTexture);
+			this.resizeRenderer();
 		});
 
 		this.unsubFrame = engine.onFrame(() => this.update());
+	}
+
+	// Render targets at the capped render scale (heroQuality.js postSize); the
+	// composite texture aliases the fresh output.
+	resizeRenderer() {
+		const { width, height } = this.engine.getCanvasSize();
+		this.renderSize = postSize(width, height, this.engine.quality.dpr, this.postMaxDpr);
+		this.renderer.resize(this.renderSize.width, this.renderSize.height);
+		this.particlesCompositeTexture.copyGPUTexture(this.renderer.outputTexture);
 	}
 
 	// Scattered intro start: grains spread over the visible view in depth,
@@ -1052,7 +1064,7 @@ export class LogoParticlesScene {
 			pass.end();
 		}
 
-		const { width: devW, height: devH } = this.engine.getCanvasSize();
+		const { width: rw, height: rh } = this.renderSize;
 		const p = this.params;
 		packFrame(this._frame, {
 			viewProj: cam.viewProj,
@@ -1069,7 +1081,7 @@ export class LogoParticlesScene {
 			metallic: p.metallic,
 			rimColor: rgb(p.rimColor),
 			iridescence: p.iridescence,
-			targetSize: [devW, devH],
+			targetSize: [rw, rh],
 			grainSize: p.grainSize,
 			twinkleShare: p.twinkleShare,
 			glintGain: p.glintGain,
@@ -1114,7 +1126,7 @@ export class LogoParticlesScene {
 				focusOffset: p.focusOffset,
 				aperture: p.aperture,
 				tanHalfFov: cam.tanHalfFov,
-				pixelRatio: devH / ch
+				pixelRatio: rh / ch // target px per CSS px: max CoC stays 8 CSS px
 			}
 		});
 
