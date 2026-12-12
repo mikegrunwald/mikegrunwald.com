@@ -288,6 +288,7 @@ export async function maybeCreatePanel({
 		heroFinish.addBinding(proxy, 'focusOffset', { min: -1, max: 1 });
 		heroFinish.addBinding(proxy, 'halation', { min: 0, max: 2 });
 		heroFinish.addBinding(proxy, 'chromaticAberration', { min: 0, max: 0.01 });
+		heroFinish.addBinding(proxy, 'qualityLevel', { readonly: true }); // adaptive, ?quality=N pins
 
 		// The scene mounts asynchronously after the panel is created (bake +
 		// buffer setup race — see +layout.svelte's syncParticlesScene), so the

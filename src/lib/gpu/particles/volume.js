@@ -267,11 +267,23 @@ export function sampleVolumeSpawn(
 	const normal = new Float32Array(count * 4);
 	const brightness = new Float32Array(count);
 	const attrib = new Float32Array(count * 4);
+	// Kinds (0 front, 1 back, 2 interior) in exact split counts, Fisher-Yates
+	// shuffled: every per-grain array below is written at the same index, so
+	// they stay aligned, and any index prefix is a uniform sample (the scene
+	// draws a prefix at reduced quality).
 	const kind = new Uint8Array(count);
+	kind.fill(1, nFront, nFront + nBack);
+	kind.fill(2, nFront + nBack);
+	for (let i = count - 1; i > 0; i--) {
+		const j = Math.floor(rng() * (i + 1));
+		const k = kind[i];
+		kind[i] = kind[j];
+		kind[j] = k;
+	}
 	const bounds = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
 
 	for (let i = 0; i < count; i++) {
-		const k = i < nFront ? 0 : i < nFront + nBack ? 1 : 2;
+		const k = kind[i];
 		let x;
 		let y;
 		let n;
@@ -299,7 +311,6 @@ export function sampleVolumeSpawn(
 		attrib[i * 4] = Math.min(Math.max(field.aoAt(x, y), 0), 1);
 		attrib[i * 4 + 1] = Math.min(Math.max(field.shadowAt(x, y, z, keyDir), 0), 1);
 		attrib[i * 4 + 2] = k === 2 ? Math.min(Math.max((hh - Math.abs(z)) / H, 0), 1) : 0;
-		kind[i] = k;
 		bounds.minX = Math.min(bounds.minX, x);
 		bounds.maxX = Math.max(bounds.maxX, x);
 		bounds.minY = Math.min(bounds.minY, y);

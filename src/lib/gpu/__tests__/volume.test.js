@@ -136,6 +136,17 @@ describe('sampleVolumeSpawn', () => {
 		expect(n[0] + n[1] + n[2]).toBe(count);
 	});
 
+	it('shuffles kinds so any index prefix keeps the split (prefix draw at low quality)', () => {
+		for (const share of [0.35, 0.6]) {
+			const n = Math.round(count * share);
+			const c = [0, 0, 0];
+			for (let i = 0; i < n; i++) c[s.kind[i]]++;
+			expect(c[0] / n).toBeCloseTo(0.7, 1);
+			expect(c[1] / n).toBeCloseTo(0.1, 1);
+			expect(c[2] / n).toBeCloseTo(0.2, 1);
+		}
+	});
+
 	it('places shells on ±h and interior within ±0.9h, with form normals', () => {
 		const f = s.field;
 		for (let i = 0; i < count; i++) {

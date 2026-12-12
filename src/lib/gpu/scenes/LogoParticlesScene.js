@@ -542,13 +542,25 @@ import {
 	projectToCss
 } from '../particles/camera.js';
 import { packFrame, FRAME_UNIFORM_FLOATS } from '../particles/frameUniforms.js';
-import { postSize, POST_MAX_DPR } from '../particles/heroQuality.js';
+import {
+	postSize,
+	QUALITY_LEVELS,
+	QUALITY_MAX,
+	parseQualityOverride,
+	createQualityGovernor,
+	guardFrameMs
+} from '../particles/heroQuality.js';
 
 // Safety valve (2026-07-17): see the header block above this file's imports
 // in git history; `?pcount=N` is clamped so a query string can't request an
 // unbounded buffer. `?noparticles` is handled in +layout.svelte.
 const MIN_PARTICLE_COUNT = 1000;
 const MAX_PARTICLE_COUNT = 200000;
+// Adaptive quality is down-only for the page session: a scene recreated by
+// navigation starts at the level the last one reached.
+let sessionQualityLevel = 0;
+// Intro gather spike (hold 0.5 s + gather) is not a steady-state frame time.
+const QUALITY_INTRO_SKIP_S = 1.5;
 // Clip planes (fitCamera's defaults), shared with the DOF depth linearization.
 const CAMERA_NEAR = 0.05;
 const CAMERA_FAR = 80;
@@ -675,8 +687,20 @@ export class LogoParticlesScene {
 			aperture: 0.02, // lens diameter, box heights
 			focusOffset: 0, // box heights past the auto focus plane
 			halation: 0.3,
-			chromaticAberration: 0.0015
+			chromaticAberration: 0.0015,
+			// Adaptive quality level (heroQuality.js QUALITY_LEVELS), read-only:
+			// set by the governor or pinned with ?quality=N.
+			qualityLevel: 0
 		};
+
+		// Mobile starts at level 1: DOF is already off there, so level 0 would
+		// only cost a measuring window.
+		const override = typeof location === 'undefined' ? null : parseQualityOverride(location.search);
+		this.qualityGovernor =
+			override === null
+				? createQualityGovernor({ level: Math.max(sessionQualityLevel, isMobile ? 1 : 0) })
+				: null;
+		this.params.qualityLevel = override ?? this.qualityGovernor.level;
 
 		const count = this.params.count;
 		const rng = mulberry32(seed);
@@ -834,7 +858,7 @@ export class LogoParticlesScene {
 			autoDestroy: false
 		});
 		this.particlesCompositeTexture.texture?.destroy();
-		this.postMaxDpr = POST_MAX_DPR;
+		this.postMaxDpr = QUALITY_LEVELS[this.params.qualityLevel].maxDpr;
 		this.resizeRenderer();
 
 		this.compositePlane = new FullscreenPlane(engine.curtains, {
@@ -868,6 +892,7 @@ export class LogoParticlesScene {
 				if (fresh) this.fluidVelocityTexture.copyGPUTexture(fresh.texture);
 			}
 			this.resizeRenderer();
+			this.qualityGovernor?.hold(); // a drag-resize rebuilds targets every frame
 		});
 
 		this.unsubFrame = engine.onFrame(() => this.update());
@@ -880,6 +905,16 @@ export class LogoParticlesScene {
 		this.renderSize = postSize(width, height, this.engine.quality.dpr, this.postMaxDpr);
 		this.renderer.resize(this.renderSize.width, this.renderSize.height);
 		this.particlesCompositeTexture.copyGPUTexture(this.renderer.outputTexture);
+	}
+
+	setQualityLevel(level) {
+		this.params.qualityLevel = level;
+		sessionQualityLevel = Math.max(sessionQualityLevel, level);
+		console.info(`[particles] quality level ${level} (frame time over budget)`);
+		const { maxDpr } = QUALITY_LEVELS[level];
+		if (maxDpr === this.postMaxDpr) return;
+		this.postMaxDpr = maxDpr;
+		this.resizeRenderer();
 	}
 
 	// Scattered intro start: grains spread over the visible view in depth,
@@ -929,9 +964,11 @@ export class LogoParticlesScene {
 		this._lastFrameTime = now;
 		this._simTime += dt;
 
-		// Watchdog gets the RAW frame time (the 33 ms clamp would hide slow frames).
+		// Watchdog gets the RAW frame time (the 33 ms clamp would hide slow frames),
+		// once adaptive quality has nothing left to cut (heroQuality.js guardFrameMs).
 		const heapMB = performance.memory ? performance.memory.usedJSHeapSize / 1048576 : undefined;
-		const verdict = this.guard.sample({ frameMs: rawFrameMs, heapMB });
+		const frameMs = guardFrameMs(rawFrameMs, this.qualityGovernor?.level < QUALITY_MAX);
+		const verdict = this.guard.sample({ frameMs, heapMB });
 		if (verdict === 'kill') {
 			console.error('[particles] killed: budget guard exceeded (slow frames and/or heap growth)');
 			this.onGuardKill?.();
@@ -966,6 +1003,13 @@ export class LogoParticlesScene {
 		// resuming takes a normal dt and pointer delta, not a catch-up step.
 		const onScreen = isRectOnScreen(rect, ch);
 		if (this.compositePlane.visible !== onScreen) this.compositePlane.visible = onScreen;
+		// Adaptive quality: only rendered, steady-state frames count.
+		const introSpike =
+			this.introStart === null
+				? !this.introDone
+				: this._simTime - this.introStart < QUALITY_INTRO_SKIP_S;
+		if (this.qualityGovernor?.sample(rawFrameMs, !onScreen || introSpike))
+			this.setQualityLevel(this.qualityGovernor.level);
 		if (!onScreen) return;
 
 		// Orbit toward the pointer with the old tilt's continuous falloff.
@@ -1066,6 +1110,7 @@ export class LogoParticlesScene {
 
 		const { width: rw, height: rh } = this.renderSize;
 		const p = this.params;
+		const quality = QUALITY_LEVELS[p.qualityLevel] ?? QUALITY_LEVELS[0];
 		packFrame(this._frame, {
 			viewProj: cam.viewProj,
 			mirrorViewProj: multiply(cam.viewProj, mirrorY(this.floorY)),
@@ -1106,7 +1151,7 @@ export class LogoParticlesScene {
 		this.renderer.render(encoder, {
 			particleBuffer,
 			attribBuffer: this.attribBuffer,
-			count: p.count,
+			count: Math.max(1, Math.round(p.count * quality.grains)), // prefix; compute runs all
 			frame: this._frame,
 			fluidView: (this.hasFluid && this.fluidScene.sim.output?.view) || this.blackView,
 			bloomIntensity: p.bloomIntensity,
@@ -1124,7 +1169,7 @@ export class LogoParticlesScene {
 				halfWidth: this.logoHalfWidth,
 				halfDepth: this.halfDepth,
 				focusOffset: p.focusOffset,
-				aperture: p.aperture,
+				aperture: quality.dof ? p.aperture : 0,
 				tanHalfFov: cam.tanHalfFov,
 				pixelRatio: rh / ch // target px per CSS px: max CoC stays 8 CSS px
 			}
