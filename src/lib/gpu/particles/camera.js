@@ -80,12 +80,18 @@ export function isUsableRect(rect, canvas) {
 	return rect.width > 0 && rect.height > 0 && canvas.width > 0 && canvas.height > 0;
 }
 
-// False once the logo box has scrolled fully out of the viewport (or is
-// zero-size / non-finite): the scene then skips compute + render entirely.
+// False once everything the hero draws has scrolled out of the viewport (or
+// the box is zero-size / non-finite): the scene then skips compute + render
+// entirely. That is more than the box: the floor reflection hangs up to about
+// a box height (plus perspective) below it, and thrown grains roam a box
+// height around it, so the box is padded by REACH box heights on each side.
+// Gating on the bare box made the still-visible reflection pop off on scroll.
+const REACH = 1.3;
 export function isRectOnScreen(rect, viewportHeight) {
 	const { top, width, height } = rect;
 	if (![top, width, height, viewportHeight].every(Number.isFinite)) return false;
-	return width > 0 && height > 0 && top + height > 0 && top < viewportHeight;
+	const pad = height * REACH;
+	return width > 0 && height > 0 && top + height + pad > 0 && top - pad < viewportHeight;
 }
 
 // Rest pose (yaw = pitch = 0): the front face (z = +halfDepth) spans exactly

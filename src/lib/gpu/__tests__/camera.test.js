@@ -117,16 +117,18 @@ describe('rect guard', () => {
 describe('isRectOnScreen', () => {
 	const vh = 900;
 	const at = (top, height = 576) => ({ left: 388, top, width: 664, height });
-	it('is false once the box is entirely above or below the viewport', () => {
-		expect(isRectOnScreen(at(-576), vh)).toBe(false); // bottom exactly 0
-		expect(isRectOnScreen(at(-2000), vh)).toBe(false);
-		expect(isRectOnScreen(at(900), vh)).toBe(false); // top exactly vh
-		expect(isRectOnScreen(at(1500), vh)).toBe(false);
+	// Padded by 1.3 box heights (576 → 748.8 px) for the reflection and thrown grains.
+	it('is false once the padded box is entirely above or below the viewport', () => {
+		expect(isRectOnScreen(at(-576 - 749), vh)).toBe(false);
+		expect(isRectOnScreen(at(-3000), vh)).toBe(false);
+		expect(isRectOnScreen(at(900 + 749), vh)).toBe(false);
+		expect(isRectOnScreen(at(3000), vh)).toBe(false);
 	});
-	it('is true while any part of the box is in view', () => {
+	it('stays true while the reflection below the box can still be in view', () => {
 		expect(isRectOnScreen(at(162), vh)).toBe(true);
-		expect(isRectOnScreen(at(-575), vh)).toBe(true); // 1px at the top edge
-		expect(isRectOnScreen(at(899), vh)).toBe(true); // 1px at the bottom edge
+		expect(isRectOnScreen(at(-576), vh)).toBe(true); // box just gone, reflection visible
+		expect(isRectOnScreen(at(-576 - 748), vh)).toBe(true);
+		expect(isRectOnScreen(at(900 + 748), vh)).toBe(true);
 	});
 	it('is false for zero-size or non-finite rects', () => {
 		expect(isRectOnScreen(at(162, 0), vh)).toBe(false);
