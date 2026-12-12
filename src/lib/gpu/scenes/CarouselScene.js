@@ -304,8 +304,8 @@ export class CarouselScene {
 			// Lift (world units) and tilt (degrees) at full speed: lean is sideways into
 			// the spin, swing throws the base outward.
 			inertiaLift: 0.35,
-			inertiaLean: 6,
-			inertiaSwing: 8,
+			inertiaLean: 3.5,
+			inertiaSwing: 5,
 			// Spring behind all three. Damping is a ratio: below 1 overshoots on stop.
 			inertiaStiffness: 40,
 			inertiaDamping: 0.6,
