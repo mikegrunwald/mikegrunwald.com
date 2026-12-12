@@ -589,7 +589,7 @@ export class LogoParticlesScene {
 		this.guard = createBudgetGuard();
 
 		const isMobile = engine.quality.tier === 'mobile';
-		const defaultCount = isMobile ? 60000 : 200000;
+		const defaultCount = isMobile ? 60000 : 100000;
 		this.params = {
 			count: resolveParticleCount(defaultCount),
 			opacity: 1,
@@ -608,8 +608,8 @@ export class LogoParticlesScene {
 			pointerRadius: 0.01,
 			pointerForce: 5.0,
 			coupling: 2.0,
-			scatter: 0.8, // F-scaled throw along a per-grain random direction
-			scatterZ: 1.2, // F-scaled throw in depth (front toward camera, back away)
+			scatter: 0.55, // F-scaled throw along a per-grain random direction
+			scatterZ: 0.8, // F-scaled throw in depth (front toward camera, back away)
 			spinGain: 6.0,
 			spinDecay: 1.5,
 			// Form (depth/bevel construction-time only: baked at spawn)
