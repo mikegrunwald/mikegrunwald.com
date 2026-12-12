@@ -1,18 +1,25 @@
 // Raw-WebGPU hero renderer (no gpu-curtains meshes — see Phase 2b).
 // Per frame, in the caller's encoder:
 //   1. reflection: mirrored grains -> reflection target (own depth)
-//   2. main: grains (opaque, depth write) then floor (blended, depth test)
-//   3. bloom: prefilter + down/up chain (fluid's shaders via passes.js)
-//   4. finish: main + bloom -> AgX + vignette -> output (composited by the scene)
+//   2. main: grains (opaque, depth write) then floor (blended, depth write
+//      for the DOF CoC; it draws last, so it occludes nothing)
+//   3. lens (desktop, bloom on, aperture > 0): DOF gather at half res from
+//      main + main depth, composited back by CoC into the full-res lens target
+//   4. bloom: prefilter + down/up chain (fluid's shaders via passes.js) on the
+//      DOF'd scene
+//   5. finish: scene + bloom -> AgX + vignette -> output (composited by the
+//      scene)
 // Grain pipelines also bind the scene's static per-grain attrib buffer
 // (binding 4: baked ao/shadow/depthFrac from volume.js); the 64 B particle
 // layout and the compute pass are untouched.
 import { GRAINS_WGSL } from './shaders/grains.wgsl.js';
 import { FLOOR_WGSL } from './shaders/floor.wgsl.js';
 import { HERO_FINISH_FRAG } from './shaders/finish.wgsl.js';
+import { DOF_GATHER_FRAG, DOF_COMPOSITE_FRAG } from './shaders/dof.wgsl.js';
 import { BLOOM_PREFILTER_FRAG, BLOOM_BLUR_FRAG } from '../fluid/shaders/post.wgsl.js';
 import { createTarget, createPass, runPass, clearPassCaches } from '../fluid/passes.js';
 import { FRAME_UNIFORM_BYTES } from './frameUniforms.js';
+import { packDof, DOF_UNIFORM_FLOATS } from './lens.js';
 
 const COLOR = 'rgba16float';
 const DEPTH = 'depth24plus';
@@ -41,7 +48,7 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		});
 	const grains = pipeline('hero-grains', grainsModule, 'vsMain', 'fsMain', true);
 	const mirror = pipeline('hero-grains-mirror', grainsModule, 'vsMirror', 'fsMirror', true);
-	const floor = pipeline('hero-floor', floorModule, 'vsFloor', 'fsFloor', false);
+	const floor = pipeline('hero-floor', floorModule, 'vsFloor', 'fsFloor', true);
 
 	const frameBuffer = device.createBuffer({
 		label: 'hero-frame',
@@ -80,6 +87,20 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		down3: blurPass('hero-bloom-down3'),
 		up2: blurPass('hero-bloom-up2', ADDITIVE),
 		up1: blurPass('hero-bloom-up1', ADDITIVE),
+		dofGather: createPass(device, {
+			label: 'hero-dof-gather',
+			fragment: DOF_GATHER_FRAG,
+			uniformSize: DOF_UNIFORM_FLOATS * 4,
+			samplerTypes: [],
+			targetFormat: COLOR
+		}),
+		dofComposite: createPass(device, {
+			label: 'hero-dof-composite',
+			fragment: DOF_COMPOSITE_FRAG,
+			uniformSize: DOF_UNIFORM_FLOATS * 4,
+			samplerTypes: ['linear'],
+			targetFormat: COLOR
+		}),
 		finish: createPass(device, {
 			label: 'hero-finish',
 			fragment: HERO_FINISH_FRAG,
@@ -98,21 +119,18 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		up1: new Float32Array(4)
 	};
 	const finishU = new Float32Array(8);
+	const dofU = new Float32Array(DOF_UNIFORM_FLOATS);
 
 	let t = null;
 	let cache = null;
 
-	const depthTexture = (w, h, label) =>
-		device.createTexture({
-			label,
-			size: { width: w, height: h },
-			format: DEPTH,
-			usage: GPUTextureUsage.RENDER_ATTACHMENT
-		});
+	const depthTexture = (w, h, label, usage = GPUTextureUsage.RENDER_ATTACHMENT) =>
+		device.createTexture({ label, size: { width: w, height: h }, format: DEPTH, usage });
 
 	function destroyTargets() {
 		if (!t) return;
-		for (const target of [t.main, t.reflection, t.output, ...t.bloom]) target.destroy();
+		for (const target of [t.main, t.reflection, t.output, t.dof, t.lens, ...t.bloom])
+			target?.destroy();
 		t.mainDepth.destroy();
 		t.reflectionDepth.destroy();
 		t = null;
@@ -130,13 +148,24 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 			w,
 			h,
 			main: createTarget(device, w, h, COLOR, 'hero-main'),
-			mainDepth: depthTexture(w, h, 'hero-main-depth'),
+			// Sampled by the DOF passes (texture_depth_2d, textureLoad).
+			mainDepth: depthTexture(
+				w,
+				h,
+				'hero-main-depth',
+				GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
+			),
 			reflection: createTarget(device, rw, rh, COLOR, 'hero-reflection'),
 			reflectionDepth: depthTexture(rw, rh, 'hero-reflection-depth'),
 			bloom: [0, 1, 2, 3].map((i) =>
 				createTarget(device, Math.max(1, bw >> i), Math.max(1, bh >> i), COLOR, `hero-bloom-${i}`)
 			),
-			output: createTarget(device, w, h, COLOR, 'hero-output')
+			output: createTarget(device, w, h, COLOR, 'hero-output'),
+			// Lens targets only where the lens can run (bloom: desktop).
+			dof: bloom
+				? createTarget(device, Math.max(1, w >> 1), Math.max(1, h >> 1), COLOR, 'hero-dof')
+				: null,
+			lens: bloom ? createTarget(device, w, h, COLOR, 'hero-lens') : null
 		};
 		t.mainDepthView = t.mainDepth.createView();
 		t.reflectionDepthView = t.reflectionDepth.createView();
@@ -190,7 +219,23 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		return u;
 	}
 
-	function applyBloom(encoder, threshold) {
+	function applyDof(encoder, lens) {
+		packDof(dofU, { ...lens, width: t.w, height: t.h });
+		runPass(device, encoder, passes.dofGather, {
+			target: t.dof,
+			uniforms: dofU,
+			textureViews: [t.main.view, t.mainDepthView],
+			loadOp: 'clear'
+		});
+		runPass(device, encoder, passes.dofComposite, {
+			target: t.lens,
+			uniforms: dofU,
+			textureViews: [t.main.view, t.dof.view, t.mainDepthView],
+			loadOp: 'clear'
+		});
+	}
+
+	function applyBloom(encoder, threshold, sceneView) {
 		const [b0, b1, b2, b3] = t.bloom;
 		const knee = threshold * 0.5 + 0.0001;
 		preU[0] = t.main.texelSizeX;
@@ -202,7 +247,7 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		runPass(device, encoder, passes.prefilter, {
 			target: b0,
 			uniforms: preU,
-			textureViews: [t.main.view]
+			textureViews: [sceneView]
 		});
 		runPass(device, encoder, passes.down1, {
 			target: b1,
@@ -245,7 +290,8 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 			bloomThreshold,
 			vignette,
 			exposure,
-			saturation
+			saturation,
+			lens
 		}
 	) {
 		if (!t || !particleBuffer || !attribBuffer || !fluidView) return;
@@ -278,7 +324,7 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 				view: t.mainDepthView,
 				depthClearValue: 1,
 				depthLoadOp: 'clear',
-				depthStoreOp: 'discard'
+				depthStoreOp: bloom ? 'store' : 'discard' // read by the DOF passes
 			}
 		});
 		pass.setPipeline(grains);
@@ -289,8 +335,12 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		pass.draw(6);
 		pass.end();
 
+		// DOF rides the bloom gate: off on mobile and at bloomIntensity 0.
 		const useBloom = bloom && bloomIntensity > 0;
-		if (useBloom) applyBloom(encoder, bloomThreshold);
+		const useDof = useBloom && lens?.aperture > 0;
+		if (useDof) applyDof(encoder, lens);
+		const sceneView = useDof ? t.lens.view : t.main.view;
+		if (useBloom) applyBloom(encoder, bloomThreshold, sceneView);
 
 		finishU[0] = 1 / t.w;
 		finishU[1] = 1 / t.h;
@@ -301,7 +351,7 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		runPass(device, encoder, passes.finish, {
 			target: t.output,
 			uniforms: finishU,
-			textureViews: [t.main.view, t.bloom[1].view],
+			textureViews: [sceneView, t.bloom[1].view],
 			loadOp: 'clear'
 		});
 	}

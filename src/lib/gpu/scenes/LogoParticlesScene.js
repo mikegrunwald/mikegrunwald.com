@@ -545,6 +545,9 @@ import { packFrame, FRAME_UNIFORM_FLOATS } from '../particles/frameUniforms.js';
 // unbounded buffer. `?noparticles` is handled in +layout.svelte.
 const MIN_PARTICLE_COUNT = 1000;
 const MAX_PARTICLE_COUNT = 200000;
+// Clip planes (fitCamera's defaults), shared with the DOF depth linearization.
+const CAMERA_NEAR = 0.05;
+const CAMERA_FAR = 80;
 
 function resolveParticleCount(defaultCount) {
 	if (typeof location === 'undefined') return defaultCount; // SSR/prerender guard
@@ -654,7 +657,12 @@ export class LogoParticlesScene {
 			bloomThreshold: 1.8, // linear HDR: plateau peaks ~1.6 (soft knee from 0.9 leaks a little); highlights bloom
 			vignette: 0.25,
 			exposure: -0.55,
-			saturation: 1.95
+			saturation: 1.95,
+			// Lens (desktop only; off with bloom). DOF focus is automatic: the
+			// logo's depth slab stays at CoC 0, so only thrown beads, the
+			// reflection and the far floor soften (max CoC 8 CSS px).
+			aperture: 0.02, // lens diameter, box heights
+			focusOffset: 0 // box heights past the auto focus plane
 		};
 
 		const count = this.params.count;
@@ -916,7 +924,9 @@ export class LogoParticlesScene {
 			fovY: this.params.fov * DEG,
 			halfDepth: this.halfDepth,
 			yaw,
-			pitch
+			pitch,
+			near: CAMERA_NEAR,
+			far: CAMERA_FAR
 		});
 		if (!cam) return; // unusable rect (detached/zero-size): skip this frame; fluid keeps running.
 		this.camera = { ...cam, canvas };
@@ -1023,7 +1033,19 @@ export class LogoParticlesScene {
 			bloomThreshold: p.bloomThreshold,
 			vignette: p.vignette,
 			exposure: p.exposure,
-			saturation: p.saturation
+			saturation: p.saturation,
+			lens: {
+				eye: cam.eye,
+				forward: cam.forward,
+				near: CAMERA_NEAR,
+				far: CAMERA_FAR,
+				halfWidth: this.logoHalfWidth,
+				halfDepth: this.halfDepth,
+				focusOffset: p.focusOffset,
+				aperture: p.aperture,
+				tanHalfFov: cam.tanHalfFov,
+				pixelRatio: devH / ch
+			}
 		});
 
 		this.engine.queue.submit([encoder.finish()]);
