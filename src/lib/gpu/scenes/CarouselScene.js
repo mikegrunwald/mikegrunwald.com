@@ -365,6 +365,19 @@ export class CarouselScene {
 		this.syncPlanes();
 
 		this.unsubFrame = engine.onFrame(() => this.update());
+
+		// The carousel is several screens down the page (3 on a phone, 4 on desktop):
+		// download its videos once it is 1.5 screens away, not on page load.
+		this._nearby = new IntersectionObserver(
+			(entries) => {
+				if (!entries.some((entry) => entry.isIntersecting)) return;
+				this._nearby.disconnect();
+				this.loadVideos();
+			},
+			{ rootMargin: '150% 0px' }
+		);
+		if (element) this._nearby.observe(element);
+
 		// A viewport change alters how many planes the ring needs (a portrait
 		// phone needs ~14 where a desktop needs ~5), so the ring is rebuilt on
 		// resize. syncPlanes no-ops unless the required count actually changed.
@@ -404,13 +417,46 @@ export class CarouselScene {
 		texture.onSourceLoaded(() => {
 			if (this.destroyed) return;
 			source.loaded = true;
+			if (this._loadFirst?.every((s) => s.loaded)) {
+				this._loadFirst = null;
+				// Scrolling down brings teasers into view last to first.
+				this.startLoading([...this.teasers].reverse());
+			}
 			// Playback is decided by updatePlayback() off the ring's rotation, so
 			// a video that finishes loading is NOT started here — doing so would
 			// start off-screen teasers decoding and defeat the gating. The next
 			// frame's updatePlayback picks it up if it belongs on screen.
 		});
-		texture.loadVideo(teaser.teaserUrl);
+		// loadVideo() would download right away. The texture still needs its video
+		// now (it decides the shader's binding type), so hand it one with the same
+		// attributes that waits for loadVideos() or play().
+		const video = document.createElement('video');
+		video.preload = 'none';
+		video.muted = true;
+		video.loop = true;
+		video.crossOrigin = 'anonymous';
+		video.setAttribute('playsinline', '');
+		video.src = teaser.teaserUrl;
+		texture.useVideo(video);
 		return source;
+	}
+
+	// The teasers in view on arrival first, so the others don't slow them down.
+	// updatePlayback's play() fetches any teaser that comes into view sooner.
+	loadVideos() {
+		const inView = this.teasersInView();
+		this._loadFirst = this.teasers.filter((source) => inView.has(source.index));
+		this.startLoading(this._loadFirst);
+	}
+
+	startLoading(sources) {
+		for (const { texture } of sources) {
+			const video = texture.sources[0].source;
+			video.preload = 'auto';
+			// load() would restart a video that play() already started.
+			if (video.networkState === HTMLMediaElement.NETWORK_IDLE && video.readyState === 0)
+				video.load();
+		}
 	}
 
 	// Uniforms shared by a teaser and its reflection. A fresh object per call,
@@ -962,19 +1008,23 @@ export class CarouselScene {
 	// every featured entry instead of the first four.
 	updatePlayback() {
 		if (!this.active || !this.items.length) return;
+		const playing = this.teasersInView();
+		for (const source of this.teasers) {
+			this.setSourcePlaying(source, playing.has(source.index));
+		}
+	}
+
+	teasersInView() {
 		const camera = this.engine.curtains.renderer.camera;
 		const bounds = this.engine.curtains.renderer.boundingRect;
 		const aspect = bounds?.height > 0 ? bounds.width / bounds.height : 0;
-		const playing = selectPlayingTeasers({
+		return selectPlayingTeasers({
 			planeCount: this.items.length,
 			teaserCount: this.teasers.length,
 			rotation: this.ring.s,
 			fovDeg: camera.fov,
 			aspect
 		});
-		for (const source of this.teasers) {
-			this.setSourcePlaying(source, playing.has(source.index));
-		}
 	}
 
 	update() {
@@ -1019,6 +1069,7 @@ export class CarouselScene {
 		this.destroyed = true;
 		this.unsubFrame();
 		this.unsubResize?.();
+		this._nearby.disconnect();
 		window.removeEventListener('pointermove', this._onPointerMove);
 		window.removeEventListener('click', this._onClick);
 		this.setHoverClass(false);
