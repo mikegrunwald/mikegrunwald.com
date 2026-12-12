@@ -118,8 +118,9 @@
 		const teaser = (page.data.teasers ?? []).find((t) => t.slug === payload.slug);
 		trackClick('featured_work_click', 'Featured Work', teaser?.title ?? payload.slug);
 
-		// Nowhere to start from, or nothing to show: navigate plainly.
-		if (!payload.corners || !(payload.video?.readyState >= 2)) {
+		// Nowhere to start from, or nothing to show: navigate plainly. Not a
+		// readyState check, because that also dips each time the video loops.
+		if (!payload.corners || !payload.video?.videoWidth) {
 			goto(payload.href);
 			return;
 		}

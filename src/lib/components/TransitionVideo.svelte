@@ -70,7 +70,7 @@
 
 			const srcW = video.videoWidth;
 			const srcH = video.videoHeight;
-			if (srcW > 0 && srcH > 0 && video.readyState >= 2) {
+			if (srcW > 0 && srcH > 0) {
 				// The ring shows the whole frame; the header cover-crops it.
 				const c = coverRect({ srcW, srcH, dstW: w, dstH: h });
 				ctx.drawImage(
