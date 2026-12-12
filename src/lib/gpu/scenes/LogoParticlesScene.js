@@ -544,7 +544,7 @@ import { packFrame, FRAME_UNIFORM_FLOATS } from '../particles/frameUniforms.js';
 // in git history; `?pcount=N` is clamped so a query string can't request an
 // unbounded buffer. `?noparticles` is handled in +layout.svelte.
 const MIN_PARTICLE_COUNT = 1000;
-const MAX_PARTICLE_COUNT = 150000;
+const MAX_PARTICLE_COUNT = 200000;
 
 function resolveParticleCount(defaultCount) {
 	if (typeof location === 'undefined') return defaultCount; // SSR/prerender guard
@@ -589,22 +589,27 @@ export class LogoParticlesScene {
 		this.guard = createBudgetGuard();
 
 		const isMobile = engine.quality.tier === 'mobile';
-		const defaultCount = isMobile ? 40000 : 50000;
+		const defaultCount = isMobile ? 60000 : 200000;
 		this.params = {
 			count: resolveParticleCount(defaultCount),
 			opacity: 1,
 			color: { r: 51 / 255, g: 197 / 255, b: 243 / 255 }, // logo.svg fill #33C5F3
-			// Sim — today's constants; one world unit == one logo-box height,
-			// the same unit the 2D field used, so these carry over unchanged.
-			spring: 2.0,
-			damping: 1.3,
-			curlStrength: 0.06,
+			// Sim — one world unit == one logo-box height, the same unit the 2D
+			// field used. Softer spring than the 2D field's 2.0/1.3 so a push
+			// travels ~10% farther (plus scatter) yet settles to 10% in ~3.4 s
+			// (was ~4.3 s). Curl is scaled by 0.75 to keep idle drift (p99 off
+			// home) where it was, under Task A's 0.04 displacement-fade start.
+			spring: 1.2,
+			damping: 1.4,
+			curlStrength: 0.045,
 			curlScale: 6.0,
 			curlSpeed: 1.0,
 			curlDepth: 0.35,
 			pointerRadius: 0.01,
 			pointerForce: 5.0,
 			coupling: 2.0,
+			scatter: 0.8, // F-scaled throw along a per-grain random direction
+			scatterZ: 1.2, // F-scaled throw in depth (front toward camera, back away)
 			spinGain: 6.0,
 			spinDecay: 1.5,
 			// Form (depth/bevel construction-time only: baked at spawn)
@@ -665,10 +670,11 @@ export class LogoParticlesScene {
 		this.floorY = spawn.bounds.minY - 0.005;
 		this.logoHalfWidth = Math.max(-spawn.bounds.minX, spawn.bounds.maxX);
 		// floorY/clamp need no depth term: the bevel keeps the xy outline and
-		// the clamp box (±1.5 in z) is far beyond the ±depth/2 body.
+		// the clamp box (±2.5 in z) is far beyond the ±depth/2 body.
 		this.halfDepth = this.params.depth / 2;
-		// Generous box around the logo for the defensive position clamp.
-		this.clampExtent = [this.logoHalfWidth + 1, 1.5, 1.5];
+		// Generous box around the logo for the defensive position clamp; z
+		// leaves room for the scatter throw in depth.
+		this.clampExtent = [this.logoHalfWidth + 1, 1.5, 2.5];
 
 		// Verified 2026-12-11: four array<vec4f> fields interleave to 64 B
 		// (struct Particles { pos, vel, home, normal: vec4f }).
@@ -767,7 +773,10 @@ export class LogoParticlesScene {
 						camForward: { type: 'vec3f', value: [0, 0, -1] },
 						canvasSize: { type: 'vec2f', value: [1, 1] },
 						fluidTexel: { type: 'vec2f', value: [0, 0] },
-						clampExtent: { type: 'vec3f', value: this.clampExtent }
+						clampExtent: { type: 'vec3f', value: this.clampExtent },
+						scatter: { type: 'f32', value: this.params.scatter },
+						scatterZ: { type: 'f32', value: this.params.scatterZ },
+						floorY: { type: 'f32', value: this.floorY }
 					}
 				}
 			}
@@ -921,6 +930,8 @@ export class LogoParticlesScene {
 			sim.coupling.value = this.hasFluid ? p.coupling : 0;
 			sim.spinGain.value = p.spinGain;
 			sim.spinDecay.value = p.spinDecay;
+			sim.scatter.value = p.scatter;
+			sim.scatterZ.value = p.scatterZ;
 			sim.pointer.value = [ptr.texcoordX * cw, ptr.texcoordY * ch];
 			sim.pointerVel.value = Math.min(speed, 8);
 			sim.pointerActive.value = falloff > 0 ? 1 : 0;

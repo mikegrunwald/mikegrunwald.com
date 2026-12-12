@@ -46,7 +46,8 @@ import { COMMON_WGSL } from './common.wgsl.js';
 //
 // sim uniform struct (3D hero): dt, time, spring, damping, curl*, pointer*, coupling,
 // boxHeightPx, spin*, tanHalfFov, viewProj, camPos/Right/Up/Forward, canvasSize
-// (CSS px), fluidTexel, clampExtent — see LogoParticlesScene.js.
+// (CSS px), fluidTexel, clampExtent, scatter, scatterZ, floorY — see
+// LogoParticlesScene.js.
 //
 // [VERIFY-API] `fluidVelocity`/`fluidSampler` bindings — declared via the
 // ComputePass's `textures`/`samplers` constructor params in
@@ -107,6 +108,12 @@ fn potential(p: vec3f) -> vec3f {
   return vec3f(noise3(p), noise3(p + vec3f(31.4, 17.1, 5.9)), noise3(p + vec3f(-12.7, 44.3, 23.1)));
 }
 
+// Stable per-grain random unit vector (seed is 0..2pi).
+fn hashUnit3(seed: f32) -> vec3f {
+  let h = hash33(vec3f(seed, seed * 1.731, seed * 2.417));
+  return h / max(length(h), 1e-4);
+}
+
 // Divergence-free 3D drift: curl of a vector noise potential.
 fn curlNoise3(p: vec3f) -> vec3f {
   let e = 0.01;
@@ -139,6 +146,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let drift = curlNoise3(pos * sim.curlScale + vec3f(sim.time * sim.curlSpeed, seed, seed * 0.37));
   force += drift * vec3f(1.0, 1.0, sim.curlDepth) * sim.curlStrength;
 
+  let preScreen = force;
   // Screen-space terms (forces.js twins): project, then convert screen px
   // to world units at this grain's view depth along camera right/up.
   let clip = sim.viewProj * vec4f(pos, 1.0);
@@ -168,6 +176,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
   }
 
+  // Scatter: the frame's screen-space push F (fluid + pointer, above) also
+  // throws the grain along a per-grain random direction and in depth, front
+  // grains toward the camera, back grains away (20% flipped at random).
+  // scatter = scatterZ = 0 restores exact parity with forces.js.
+  let F = force - preScreen;
+  let zSign = select(-1.0, 1.0, p.normal.z >= 0.0) * select(1.0, -1.0, fract(seed * 91.73) < 0.2);
+  force += length(F) * (sim.scatter * hashUnit3(seed) - sim.scatterZ * zSign * sim.camForward);
+
   var vel = p.vel.xyz + force * sim.dt;
   vel *= max(0.0, 1.0 - sim.damping * sim.dt);
   pos += vel * sim.dt;
@@ -182,6 +198,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     spin = 0.0;
   }
   pos = clamp(pos, -sim.clampExtent, sim.clampExtent);
+
+  // Floor: beads land and skid instead of sinking through (the old "line"
+  // where grains crossed the reflection plane). r stays under the 0.005 gap
+  // between floorY and the lowest home, so rest grains are never lifted.
+  let r = 0.004;
+  if (pos.y < sim.floorY + r) {
+    pos.y = sim.floorY + r;
+    vel = vec3f(vel.x * 0.85, abs(vel.y) * 0.3, vel.z * 0.85);
+  }
 
   p.pos = vec4f(pos, seed);
   p.vel = vec4f(vel, spin);
