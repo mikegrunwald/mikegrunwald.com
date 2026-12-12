@@ -233,6 +233,7 @@ export async function maybeCreatePanel({
 		heroSim.addBinding(proxy, 'pointerForce', { min: 0, max: 10 });
 		heroSim.addBinding(proxy, 'scatter', { min: 0, max: 4 });
 		heroSim.addBinding(proxy, 'scatterZ', { min: 0, max: 4 });
+		heroSim.addBinding(proxy, 'follow', { min: 0, max: 4 });
 		heroSim.addBinding(proxy, 'spinGain', { min: 0, max: 30 });
 		heroSim.addBinding(proxy, 'spinDecay', { min: 0, max: 10 });
 

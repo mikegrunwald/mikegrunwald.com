@@ -145,8 +145,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   // Leash: the spring stiffens with distance so thrown grains turn back long
   // before the defensive clamp box (they used to pile up on its walls).
   // ~1% stiffer within 0.05 of home, so rest behaviour and parity hold.
+  // Follow: spin is a low-passed speed (grows with |vel|, decays at
+  // spinDecay), so a grain the fluid is carrying gets a softer spring and
+  // rides the flow, then firms up and returns once it slows. follow = 0
+  // restores the plain spring.
   let toHome = home - pos;
-  var force = toHome * sim.spring * (1.0 + 4.0 * dot(toHome, toHome));
+  let carry = 1.0 / (1.0 + sim.follow * max(p.vel.w, 0.0));
+  var force = toHome * sim.spring * carry * (1.0 + 2.0 * dot(toHome, toHome));
   let drift = curlNoise3(pos * sim.curlScale + vec3f(sim.time * sim.curlSpeed, seed, seed * 0.37));
   force += drift * vec3f(1.0, 1.0, sim.curlDepth) * sim.curlStrength;
 

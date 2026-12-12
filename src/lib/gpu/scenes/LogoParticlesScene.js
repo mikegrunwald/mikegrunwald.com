@@ -610,6 +610,7 @@ export class LogoParticlesScene {
 			coupling: 2.0,
 			scatter: 0.55, // F-scaled throw along a per-grain random direction
 			scatterZ: 0.8, // F-scaled throw in depth (front toward camera, back away)
+			follow: 1.0, // spring relaxes while a grain is moving (low-passed speed), so it rides the fluid before returning
 			spinGain: 6.0,
 			spinDecay: 1.5,
 			// Form (depth/bevel construction-time only: baked at spawn)
@@ -781,6 +782,7 @@ export class LogoParticlesScene {
 						clampExtent: { type: 'vec3f', value: this.clampExtent },
 						scatter: { type: 'f32', value: this.params.scatter },
 						scatterZ: { type: 'f32', value: this.params.scatterZ },
+						follow: { type: 'f32', value: this.params.follow },
 						floorY: { type: 'f32', value: this.floorY }
 					}
 				}
@@ -937,6 +939,7 @@ export class LogoParticlesScene {
 			sim.spinDecay.value = p.spinDecay;
 			sim.scatter.value = p.scatter;
 			sim.scatterZ.value = p.scatterZ;
+			sim.follow.value = p.follow;
 			sim.pointer.value = [ptr.texcoordX * cw, ptr.texcoordY * ch];
 			sim.pointerVel.value = Math.min(speed, 8);
 			sim.pointerActive.value = falloff > 0 ? 1 : 0;
