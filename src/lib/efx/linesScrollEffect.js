@@ -1,5 +1,6 @@
 import { gsap } from 'gsap/dist/gsap';
 import { SplitText } from 'gsap/dist/SplitText';
+import { whenFontsReady } from './splitQueue.js';
 
 export class LinesScrollEffect {
 	constructor(textElement) {
@@ -15,7 +16,7 @@ export class LinesScrollEffect {
 		// them all rather than keeping only the latest.
 		this.tweens = new Set();
 
-		document.fonts.ready.then(() => {
+		whenFontsReady(textElement, () => {
 			// The component can unmount before fonts resolve. Without this guard the
 			// effect would still initialize, splitting and attaching a ScrollTrigger
 			// to an element that is no longer in the document.

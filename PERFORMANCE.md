@@ -14,7 +14,8 @@ production build. Medians of 3 runs, except `/work` before (2 runs).
   quality tiers. Don't add a second system.
 - Harness: `perf/` (kept out of git by `.git/info/exclude`, so only on the machine that ran the pass).
   `node perf/run.mjs <origin> --moment homeJ|workJ|aboutJ|resizeJ [--phone] [--rest 12500]`,
-  `perf/leak.mjs`, `perf/verify.mjs` (sleep, wake, races, fallbacks), `perf/still.mjs` (fluid pause).
+  `perf/leak.mjs`, `perf/verify.mjs` (sleep, wake, races, fallbacks), `perf/still.mjs` (fluid pause),
+  `perf/flick.mjs` (one-frame flickers), `perf/back.mjs` (phone return to home).
 
 ## Done
 
@@ -26,7 +27,7 @@ production build. Medians of 3 runs, except `/work` before (2 runs).
 | Carousel to project, desktop     | worst frame            | 150 ms          | 34 ms                            |
 | Carousel to project, phone       | worst frame            | 150 ms          | 83 ms                            |
 | Back to home, desktop            | worst frame            | 200 ms          | 33 ms                            |
-| Back to home, phone              | worst frame            | 667 ms          | 267 ms                           |
+| Back to home, phone              | worst frame            | 667 ms          | 100 ms                           |
 | Carousel at rest, desktop        | main thread per second | 410 ms          | 127 ms                           |
 | Carousel at rest, phone          | main thread per second | 320 ms          | 209 ms                           |
 | Archive hover, desktop           | style work             | 357 ms          | 41 ms                            |
@@ -45,6 +46,16 @@ the last movement; off-screen carousel videos are no longer uploaded to the GPU.
 Got worse: creating the AudioContext now stalls once for 100–220 ms, about 2.5 s after a desktop load,
 instead of on the first click. `/work`'s longest load frame went from 154 to 224 ms because of it.
 
+Follow-up the same day, on top of 3aaacb2 (single runs, repeated twice):
+
+- Phone, back to home: 267 to 100 ms. Off-screen text effects are split one per task
+  (`efx/splitQueue.js`), and the particle scene is built in its own task.
+- Phone load: the intro's range limit closed faster than the grains fly home and snapped them into a
+  box. It now closes behind them (`introSettle`). Worst one-frame jump about 20 to 3.7 (of 255).
+- Load flicker: the canvas and the grains fade in. Largest one-frame brightness step on desktop 31 to 3.
+- Flicker while stirring: streak length followed each frame's own duration (now smoothed), and quality
+  steps popped (now ramped, with bead size kept). Frame-to-frame brightness noise 0.91 to about 0.16.
+
 ## How it was verified
 
 - Same journeys and conditions before and after. Rest was measured 12.5 s after input, not 4 s,
@@ -56,7 +67,8 @@ instead of on the first click. `/work`'s longest load frame went from 154 to 224
 
 ## Open
 
-- Phone, back to home: one 267 ms frame remains (scene set-up, SplitText, ScrollTrigger.refresh).
+- Phone, back to home: one 100 ms frame remains (page mount, carousel set-up, ScrollTrigger.refresh).
+- The quality step to 1x resolution still softens the hero in a single frame.
 - Phone, carousel to project: one frame of about 80 ms, spread over many small pieces.
 - CursorDot runs its own animation frame loop forever on desktop, even when still.
 - The 406 KB (109 KB gzipped) GPU chunk loads on every page.

@@ -566,6 +566,8 @@ const QUALITY_INTRO_SKIP_S = 1.5;
 // Clip planes (fitCamera's defaults), shared with the DOF depth linearization.
 const CAMERA_NEAR = 0.05;
 const CAMERA_FAR = 80;
+// Smallest mean bead radius in target px at full quality: below this a disc can't look round.
+const MIN_RADIUS_PX = 1.75;
 
 function resolveParticleCount(defaultCount) {
 	if (typeof location === 'undefined') return defaultCount; // SSR/prerender guard
@@ -591,7 +593,7 @@ struct VSOutput {
   // The output is smaller than the canvas (render-scale cap) and the default
   // sampler repeats: clamp half a texel in so the edges never wrap.
   let h = 0.5 / vec2f(textureDimensions(particlesTexture));
-  return textureSample(particlesTexture, defaultSampler, clamp(fsInput.uv, h, vec2f(1.0) - h));
+  return textureSample(particlesTexture, defaultSampler, clamp(fsInput.uv, h, vec2f(1.0) - h)) * params.fade;
 }
 `;
 
@@ -635,6 +637,8 @@ export class LogoParticlesScene {
 	static async create({ engine, element, fluidScene = null, seed = Date.now(), onGuardKill }) {
 		const count = resolveParticleCount(engine.quality.tier === 'mobile' ? 60000 : 100000);
 		const spawn = await loadSpawn({ count, ...FORM }, seed);
+		// Own task: on a return visit the spawn is cached, and the new page is still being set up.
+		await new Promise((resolve) => setTimeout(resolve));
 		return new LogoParticlesScene({ engine, element, fluidScene, seed, spawn, count, onGuardKill });
 	}
 
@@ -669,7 +673,9 @@ export class LogoParticlesScene {
 			scatter: 0.55, // F-scaled throw along a per-grain random direction
 			scatterZ: 0.8, // F-scaled throw in depth (front toward camera, back away)
 			introHold: 0.5, // s the scattered start holds before gathering
-			introDuration: 0.2, // s for the grains to gather into the logo
+			introDuration: 0.2, // s for the pull toward the logo to reach full strength
+			introSettle: 1.5, // s (time constant) for the range limit to close in behind the grains
+			introFade: 0.4, // s for the scattered grains to fade in
 			introSpread: 1.3, // scatter extent, × the visible view (applies on replay/reload)
 			introDrift: 4.3, // extra curl drift while scattered (× curlStrength)
 			follow: 1.0, // spring relaxes while a grain is moving (low-passed speed), so it rides the fluid before returning
@@ -897,12 +903,17 @@ export class LogoParticlesScene {
 			transparent: true,
 			targets: [{ blend: PREMULTIPLIED_BLEND }],
 			textures: [this.particlesCompositeTexture],
+			uniforms: { params: { struct: { fade: { type: 'f32', value: this.introDone ? 1 : 0 } } } },
 			renderOrder: 1 // draws after the fluid's renderOrder-0 plane
 		});
 
 		this._frame = new Float32Array(FRAME_UNIFORM_FLOATS);
 		this._lastFrameTime = performance.now();
 		this._simTime = 0;
+		this._sweepDt = 1 / 60;
+		const level = QUALITY_LEVELS[this.params.qualityLevel];
+		this._dof = level.dof ? 1 : 0;
+		this._grains = level.grains;
 		this._prevPtrX = 0;
 		this._prevPtrY = 0;
 		// Eased orbit offsets (radians), replacing the old NDC tilt.
@@ -934,6 +945,9 @@ export class LogoParticlesScene {
 	resizeRenderer() {
 		const { width, height } = this.engine.getCanvasSize();
 		this.renderSize = postSize(width, height, this.engine.quality.dpr, this.postMaxDpr);
+		// Scaled with the target, so a quality step doesn't change the beads' size on screen.
+		const full = postSize(width, height, this.engine.quality.dpr);
+		this.minRadiusPx = (MIN_RADIUS_PX * this.renderSize.height) / full.height;
 		this.renderer.resize(this.renderSize.width, this.renderSize.height);
 		this.particlesCompositeTexture.copyGPUTexture(this.renderer.outputTexture);
 	}
@@ -999,6 +1013,8 @@ export class LogoParticlesScene {
 		const dt = Math.min(rawFrameMs / 1000, 0.033);
 		this._lastFrameTime = now;
 		this._simTime += dt;
+		// Smoothed: streak length follows it, so one uneven frame would flash every moving grain.
+		this._sweepDt += (dt - this._sweepDt) * 0.05;
 
 		// Watchdog gets the RAW frame time (the 33 ms clamp would hide slow frames),
 		// once adaptive quality has nothing left to cut (heroQuality.js guardFrameMs).
@@ -1089,17 +1105,20 @@ export class LogoParticlesScene {
 			sim.dt.value = dt;
 			sim.time.value = this._simTime;
 			// Gather intro: g eases 0 -> 1 after a short hold; the spring ramps in
-			// with it, the range limit shrinks from the whole view to normal, and
-			// extra curl keeps the scattered grains drifting until they're pulled.
+			// with it, and extra curl keeps the scattered grains drifting until
+			// they're pulled. The range limit then closes in slower than the grains
+			// fly home (loose 1 -> 0): faster, and it yanks the far ones into a box.
+			let loose = 0;
 			if (!this.introDone) {
-				this.introStart ??= this._simTime;
-				const t = (this._simTime - this.introStart - p.introHold) / Math.max(p.introDuration, 0.01);
-				const x = Math.min(Math.max(t, 0), 1);
+				if (this.computePass.ready) this.introStart ??= this._simTime; // nothing moves until it compiles
+				const t = this._simTime - (this.introStart ?? this._simTime) - p.introHold;
+				const x = Math.min(Math.max(t / Math.max(p.introDuration, 0.01), 0), 1);
 				g = x * x * (3 - 2 * x);
-				if (x >= 1) this.introDone = true;
+				loose = Math.exp(-Math.max(t, 0) / p.introSettle);
+				if (loose < 0.01) this.introDone = true;
 			}
 			sim.spring.value = p.spring * g;
-			sim.reach.value = 1 + 9 * (1 - g);
+			sim.reach.value = 1 + 9 * loose;
 			sim.damping.value = p.damping;
 			sim.curlStrength.value = p.curlStrength * (1 + p.introDrift * (1 - g));
 			sim.curlScale.value = p.curlScale;
@@ -1112,7 +1131,7 @@ export class LogoParticlesScene {
 			sim.spinDecay.value = p.spinDecay;
 			sim.scatter.value = p.scatter;
 			sim.scatterZ.value = p.scatterZ;
-			sim.follow.value = p.follow;
+			sim.follow.value = p.follow * (1 - loose); // speed must not weaken the pull home
 			sim.pointer.value = [ptr.texcoordX * cw, ptr.texcoordY * ch];
 			sim.pointerVel.value = Math.min(speed, 8);
 			sim.pointerActive.value = falloff > 0 ? 1 : 0;
@@ -1129,6 +1148,11 @@ export class LogoParticlesScene {
 				sim.fluidTexel.value = [v.texelSizeX, v.texelSizeY];
 			}
 		}
+
+		const shown =
+			this.introStart === null ? 0 : (this._simTime - this.introStart) / this.params.introFade;
+		this.compositePlane.uniforms.params.fade.value =
+			this.introDone || this.suspended ? 1 : Math.min(shown, 1);
 
 		// Lazily compile/update the compute material (no dispatch) — header note #12.
 		this.computePass.onBeforeRenderPass();
@@ -1150,6 +1174,10 @@ export class LogoParticlesScene {
 		const { width: rw, height: rh } = this.renderSize;
 		const p = this.params;
 		const quality = QUALITY_LEVELS[p.qualityLevel] ?? QUALITY_LEVELS[0];
+		// A quality step fades over up to 0.5 s instead of popping.
+		const ramp = (from, to) => from + Math.min(Math.max(to - from, -2 * dt), 2 * dt);
+		this._dof = ramp(this._dof, quality.dof ? 1 : 0);
+		this._grains = ramp(this._grains, quality.grains);
 		packFrame(this._frame, {
 			viewProj: cam.viewProj,
 			mirrorViewProj: multiply(cam.viewProj, mirrorY(this.floorY)),
@@ -1166,6 +1194,7 @@ export class LogoParticlesScene {
 			rimColor: rgb(p.rimColor),
 			iridescence: p.iridescence,
 			targetSize: [rw, rh],
+			minRadiusPx: this.minRadiusPx,
 			grainSize: p.grainSize,
 			twinkleShare: p.twinkleShare,
 			glintGain: p.glintGain,
@@ -1184,13 +1213,13 @@ export class LogoParticlesScene {
 			reflectionStrength: p.reflectionStrength,
 			reflectionFalloff: p.reflectionFalloff,
 			// Motion sweep length; 0 while the compute is paused (velocities frozen).
-			frameDt: this.suspended ? 0 : dt
+			frameDt: this.suspended ? 0 : this._sweepDt
 		});
 
 		this.renderer.render(encoder, {
 			particleBuffer,
 			attribBuffer: this.attribBuffer,
-			count: Math.max(1, Math.round(p.count * quality.grains)), // prefix; compute runs all
+			count: Math.max(1, Math.round(p.count * this._grains)), // prefix; compute runs all
 			frame: this._frame,
 			fluidView: (this.hasFluid && this.fluidScene.sim.output?.view) || this.blackView,
 			bloomIntensity: p.bloomIntensity,
@@ -1208,7 +1237,7 @@ export class LogoParticlesScene {
 				halfWidth: this.logoHalfWidth,
 				halfDepth: this.halfDepth,
 				focusOffset: p.focusOffset,
-				aperture: quality.dof ? p.aperture * g : 0, // scattered grains stay sharp
+				aperture: p.aperture * g * this._dof, // scattered grains stay sharp
 				tanHalfFov: cam.tanHalfFov,
 				pixelRatio: rh / ch // target px per CSS px: max CoC stays 8 CSS px
 			}

@@ -17,4 +17,7 @@ Numbers and open items are in [PERFORMANCE.md](PERFORMANCE.md).
   while the element is off screen.
 - Heavy set-up (grain sampling, AudioContext) belongs in a worker or at idle, not in a click, a page
   transition or the first frames.
+- Nothing drawn may depend on a single frame's duration or on the quality level's resolution without
+  smoothing: it shows as a flicker. Quality steps ramp in LogoParticlesScene.
+- Text effects start through `whenFontsReady` (`efx/splitQueue.js`), not `document.fonts.ready`.
 - Don't add a second quality tier: the hero's governor and budget guard are the only ones.

@@ -37,6 +37,7 @@ struct Frame {
   reflectionStrength: f32,
   reflectionFalloff: f32,
   frameDt: f32,
+  minRadiusPx: f32,
 }`;
 
 export const FRAME_LAYOUT = {
@@ -72,10 +73,11 @@ export const FRAME_LAYOUT = {
 	beadiness: [72, 1],
 	reflectionStrength: [73, 1],
 	reflectionFalloff: [74, 1],
-	frameDt: [75, 1]
+	frameDt: [75, 1],
+	minRadiusPx: [76, 1]
 };
 
-export const FRAME_UNIFORM_FLOATS = 76;
+export const FRAME_UNIFORM_FLOATS = 80; // 77 used, padded to the struct's 16 B alignment
 export const FRAME_UNIFORM_BYTES = FRAME_UNIFORM_FLOATS * 4;
 
 export function packFrame(out, values) {

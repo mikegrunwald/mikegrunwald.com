@@ -240,6 +240,8 @@ export async function maybeCreatePanel({
 		const heroIntro = pane.addFolder({ title: 'Hero: Intro', expanded: false });
 		heroIntro.addBinding(proxy, 'introHold', { min: 0, max: 3 });
 		heroIntro.addBinding(proxy, 'introDuration', { min: 0.2, max: 8 });
+		heroIntro.addBinding(proxy, 'introSettle', { min: 0.2, max: 5 });
+		heroIntro.addBinding(proxy, 'introFade', { min: 0.05, max: 2 });
 		heroIntro.addBinding(proxy, 'introSpread', { min: 0.2, max: 2 });
 		heroIntro.addBinding(proxy, 'introDrift', { min: 0, max: 20 });
 		heroIntro.addButton({ title: 'Replay intro' }).on('click', () => getLogoScene()?.replayIntro());

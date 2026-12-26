@@ -76,6 +76,7 @@
 	let options = $derived({ lerp, autoRaf, syncTouch: true, syncTouchLerp: lerp });
 
 	let canvas;
+	let canvasLive = $state(false);
 	let engine;
 	let fluidScene;
 	let grainPass;
@@ -535,6 +536,7 @@
 
 		window.addEventListener('resize', syncCanvasSize);
 		syncCanvasSize();
+		canvasLive = true;
 
 		const { shouldShowPanel, maybeCreatePanel } = await import('$lib/gpu/debug/panel.js');
 		if (shouldShowPanel()) {
@@ -625,7 +627,7 @@
 
 <div class="app" id="app">
 	{#if !isDevRoute}
-		<canvas class="canvas" bind:this={canvas}></canvas>
+		<canvas class="canvas" class:live={canvasLive} bind:this={canvas}></canvas>
 	{/if}
 	<CursorDot class="dot" />
 	{#if showFloatingMenu}
@@ -663,6 +665,13 @@
 		height: 100vh;
 		height: 100dvh;
 		touch-action: auto !important;
+		/* The background isn't pure black, so its first frame would pop. */
+		opacity: 0;
+		transition: opacity 0.6s ease;
+	}
+
+	.canvas.live {
+		opacity: 1;
 	}
 
 	.dot {

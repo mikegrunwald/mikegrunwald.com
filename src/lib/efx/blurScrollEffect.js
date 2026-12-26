@@ -1,5 +1,6 @@
 import { gsap } from 'gsap/dist/gsap';
 import { SplitText } from 'gsap/dist/SplitText';
+import { whenFontsReady } from './splitQueue.js';
 import { buildBlurTween } from './blurTweenConfig.js';
 import { prefersReducedMotion } from './reducedMotion.js';
 
@@ -40,7 +41,7 @@ export class BlurScrollEffect {
 			gsap.set(textElement, { opacity: 0 });
 		}
 
-		document.fonts.ready.then(() => {
+		whenFontsReady(textElement, () => {
 			// The component can unmount before fonts resolve. Without this guard the
 			// effect would still initialize, splitting and attaching a ScrollTrigger
 			// to an element that is no longer in the document.

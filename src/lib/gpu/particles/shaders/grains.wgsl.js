@@ -34,9 +34,6 @@ struct VSOut {
   @location(9) @interpolate(flat) center: vec4f, // bead centre (world), spin
 };
 
-// Smallest mean bead radius in target px: below this a disc can't look round.
-const MIN_RADIUS_PX = 1.75;
-
 fn hidden() -> VSOut {
   var o: VSOut;
   o.position = vec4f(0.0, 0.0, 0.0, 0.0); // w = 0 -> clipped, never rasterized
@@ -77,7 +74,7 @@ fn bead(ii: u32, vi: u32, viewProj: mat4x4f, flip: vec3f) -> VSOut {
   let cR = (u.viewProj * vec4f(R, 0.0)).xy;
   let cU = (u.viewProj * vec4f(U, 0.0)).xy;
   let pxPerWorld = 0.5 * u.targetSize.y * length(cU) / clipC.w;
-  let size = max(u.grainSize, MIN_RADIUS_PX / pxPerWorld);
+  let size = max(u.grainSize, u.minRadiusPx / pxPerWorld);
   let r = size * p.normal.w;
   let det = cR.x * cU.y - cR.y * cU.x;
   let prev = viewProj * vec4f(C - p.vel.xyz * u.frameDt, 1.0);
