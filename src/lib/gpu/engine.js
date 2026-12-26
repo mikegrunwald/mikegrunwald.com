@@ -163,7 +163,10 @@ export async function createEngine({ canvas }) {
 	// gpu-curtains' renderer.onAfterResize is a SINGLE-callback slot (last
 	// registration wins, not a Set — see GPURenderer.mjs). The engine owns it
 	// exclusively from now on; everything else subscribes via onResize().
-	curtains.renderer.onAfterResize(() => resizeHub.dispatch());
+	curtains.renderer.onAfterResize(() => {
+		resizeHub.dispatch();
+		wake();
+	});
 
 	// CSS-pixel size for pointer input, NOT device-pixel canvas.width/height
 	// (that's engine.getCanvasSize() below, kept separate for FluidSimulation/
@@ -198,7 +201,33 @@ export async function createEngine({ canvas }) {
 				console.error('[engine] frame callback failed', err);
 			}
 		}
+		// animate() re-arms its rAF right after this frame, so stop once it has.
+		queueMicrotask(() => {
+			if (!isBusy()) stopRenderLoop();
+		});
 	});
+
+	// The loop stops once nothing on the canvas can change, and wake() restarts it.
+	// Anything that changes what is drawn must either call wake() or hold the loop with
+	// busyWhile(() => boolean), or the canvas keeps showing its last frame.
+	const busyChecks = new Set();
+	const WAKE_MS = 200;
+	let awakeUntil = performance.now() + WAKE_MS;
+	let resumedAt = 0;
+	function isBusy() {
+		if (performance.now() < awakeUntil) return true;
+		for (const check of busyChecks) if (check()) return true;
+		// Pipelines compile in the background and draw nothing until they are ready.
+		return curtains.deviceManager.deviceRenderedObjects.some(
+			(o) => o.visible !== false && !o.material.ready
+		);
+	}
+	function wake() {
+		awakeUntil = performance.now() + WAKE_MS;
+		if (!hidden) resumeRenderLoop();
+	}
+	const WAKE_EVENTS = ['mousemove', 'mousedown', 'touchstart', 'touchmove'];
+	for (const type of WAKE_EVENTS) window.addEventListener(type, wake, { passive: true });
 
 	let hidden = document.visibilityState === 'hidden';
 	let dead = false;
@@ -218,7 +247,9 @@ export async function createEngine({ canvas }) {
 		if (dead) return;
 		const dm = curtains.deviceManager;
 		if (dm.animationFrameID == null) {
-			dm.animate();
+			resumedAt = performance.now();
+			// Next frame, not now: wake() can be called from half-built scenes.
+			dm.animationFrameID = requestAnimationFrame(() => dm.animate());
 		}
 	}
 
@@ -298,6 +329,14 @@ export async function createEngine({ canvas }) {
 		get dead() {
 			return dead;
 		},
+		get resumedAt() {
+			return resumedAt;
+		},
+		wake,
+		busyWhile(check) {
+			busyChecks.add(check);
+			return () => busyChecks.delete(check);
+		},
 		onFrame(cb) {
 			frameCallbacks.add(cb);
 			return () => frameCallbacks.delete(cb);
@@ -312,6 +351,7 @@ export async function createEngine({ canvas }) {
 			scroll.y = y;
 			scroll.velocity = velocity;
 			curtains.updateScrollValues({ x: 0, y });
+			wake();
 		},
 		getCanvasSize() {
 			return { width: canvas.width, height: canvas.height };
@@ -320,6 +360,7 @@ export async function createEngine({ canvas }) {
 			document.removeEventListener('visibilitychange', onVisibility);
 			window.removeEventListener('pagehide', onPause);
 			document.removeEventListener('freeze', onPause);
+			for (const type of WAKE_EVENTS) window.removeEventListener(type, wake);
 			input.stop();
 			resizeHub.clear();
 			deviceLostHub.clear();

@@ -17,19 +17,31 @@ export function spotlight(node) {
 	let x = -10000;
 	let y = -10000;
 	let raf = 0;
+	let inView = false;
 
 	function apply() {
 		raf = 0;
-		for (const card of node.querySelectorAll('[data-spotlight-card]')) {
-			const { mx, my } = cardLocal(card.getBoundingClientRect(), x, y);
-			card.style.setProperty('--mx', `${mx}px`);
-			card.style.setProperty('--my', `${my}px`);
-		}
+		// Measure every card, then write: alternating the two lays the page out per card.
+		const cards = [...node.querySelectorAll('[data-spotlight-card]')];
+		const local = cards.map((card) => cardLocal(card.getBoundingClientRect(), x, y));
+		cards.forEach((card, i) => {
+			card.style.setProperty('--mx', `${local[i].mx}px`);
+			card.style.setProperty('--my', `${local[i].my}px`);
+		});
 	}
 	function schedule() {
+		if (!inView || x === -10000) return;
 		if (!raf) raf = requestAnimationFrame(apply);
 	}
+	const io = new IntersectionObserver(
+		([entry]) => {
+			inView = entry.isIntersecting;
+			schedule(); // catch up with moves made while it was off screen
+		},
+		{ rootMargin: '200px' }
+	);
 	function onMove(e) {
+		if (e.pointerType === 'touch') return; // a finger scrolls, it doesn't hover
 		x = e.clientX;
 		y = e.clientY;
 		schedule();
@@ -51,11 +63,21 @@ export function spotlight(node) {
 		}
 	}
 
-	enable();
-	reduce.addEventListener('change', () => {
+	function onReduceChange() {
 		disable();
 		enable();
-	});
+	}
 
-	return { destroy: disable };
+	enable();
+	io.observe(node);
+	reduce.addEventListener('change', onReduceChange);
+
+	return {
+		destroy() {
+			disable();
+			io.disconnect();
+			// Left behind, this listener keeps the whole page's DOM in memory.
+			reduce.removeEventListener('change', onReduceChange);
+		}
+	};
 }

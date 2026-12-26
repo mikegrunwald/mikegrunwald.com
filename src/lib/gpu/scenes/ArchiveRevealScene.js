@@ -157,6 +157,7 @@ export class ArchiveRevealScene {
 		this.mesh.visible = false;
 
 		this._unframe = engine.onFrame(() => this._tick());
+		this._unbusy = engine.busyWhile(() => this.active || this.mesh.visible);
 		// autoResize:false, so keep the second renderer's drawing buffer in sync
 		// with its (viewport-sized) canvas off the engine's resize fan-out.
 		this._unresize = engine.onResize(() => {
@@ -277,9 +278,11 @@ export class ArchiveRevealScene {
 	}
 
 	// Warm every row's image up front so the first hover on any row is a cache
-	// hit (the archive thumbs are ~30KB each, ~600KB for the whole table). Runs
-	// at idle so it never competes with the page's own load.
+	// hit (the archive thumbs are ~30KB each, ~1.9MB for the whole table). Runs
+	// at idle so it never competes with the page's own load. Touch screens have no
+	// hover to prepare for: setImage() fetches the one row that is tapped.
 	preloadFromDom() {
+		if (!window.matchMedia('(hover: hover)').matches) return;
 		const idle = window.requestIdleCallback ?? ((fn) => setTimeout(fn, 300));
 		this._preloadId = idle(() => {
 			if (this.destroyed) return;
@@ -317,6 +320,7 @@ export class ArchiveRevealScene {
 
 	setActive(v) {
 		this.active = v;
+		this.engine.wake();
 	}
 
 	_tick() {
@@ -389,6 +393,7 @@ export class ArchiveRevealScene {
 		this._bitmaps.clear();
 		if (import.meta.env.DEV && window.__archiveQA === this._qaFn) delete window.__archiveQA;
 		this._unframe?.();
+		this._unbusy?.();
 		this._unresize?.();
 		this.mesh?.remove?.();
 		this.texture?.destroy?.();

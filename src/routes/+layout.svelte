@@ -66,6 +66,7 @@
 		// and its progress are computed from stale offsets, so the ring's
 		// rotation does not match where the scroll actually is.
 		if (returningHome) ScrollTrigger.refresh();
+		engine?.wake(); // draw the frame that clears the last page's scenes
 	});
 
 	let { children } = $props();
@@ -322,6 +323,7 @@
 		const el = document.querySelector('[data-gpu-logo]');
 		if (el && !logoScene && !creatingParticles) {
 			creatingParticles = true;
+			let leftWhileLoading = false;
 			try {
 				const created = await LogoParticlesScene.create({
 					engine,
@@ -331,6 +333,7 @@
 				});
 				if (!engine || !el.isConnected) {
 					created.destroy();
+					leftWhileLoading = true;
 					return;
 				}
 				logoScene = created;
@@ -350,9 +353,14 @@
 				showCssLogo();
 			} finally {
 				creatingParticles = false;
+				// Already back home on a new page? Its own sync found this one still
+				// running and gave up, so run it again.
+				if (leftWhileLoading) syncParticlesScene();
 			}
 		} else if (!el && logoScene) {
 			destroyParticlesScene();
+			// Nothing failed: keep the CSS logo hidden for the next visit home.
+			hideCssLogo();
 		}
 	}
 

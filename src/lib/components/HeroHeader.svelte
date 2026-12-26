@@ -84,7 +84,6 @@
 			background-size: 80%;
 			background-repeat: no-repeat;
 
-			mask-image: url('/images/pop-smoke.webp');
 			mask-size: 100%;
 			mask-position: center;
 			mask-repeat: no-repeat;
@@ -112,6 +111,8 @@
 	   does) run. Global because the class lives on <html>. */
 	:global(.gpu-logo-fallback) .display:before {
 		opacity: 1;
+		/* Here, not above: 590 KB that only the fallback needs. */
+		mask-image: url('/images/pop-smoke.webp');
 	}
 
 	/* DOM-sync target for the GPU particle scene: LogoParticlesScene measures

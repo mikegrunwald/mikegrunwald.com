@@ -173,6 +173,7 @@ export function createGrainPass({ engine, noiseUrl = '/images/noise.webp' }) {
 	};
 	noiseTexture.onSourceUploaded(updateNoiseSize);
 	noiseTexture.onAllSourcesUploaded(updateNoiseSize);
+	noiseTexture.onSourceLoaded(() => engine.wake()); // the render loop may have stopped by then
 	noiseTexture.loadImage(noiseUrl);
 
 	const unsubscribe = engine.onFrame(() => {

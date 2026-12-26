@@ -1,6 +1,6 @@
 <script>
 	import { onMount, onDestroy } from 'svelte';
-	import { play, unlock } from '$lib/audio/engine.js';
+	import { play, prepare, unlock } from '$lib/audio/engine.js';
 	import { soundConfig } from '$lib/audio/config.js';
 
 	let dot;
@@ -200,7 +200,15 @@
 
 		window.addEventListener('mousemove', moveHandler, { passive: true });
 
-		const unlockAudio = () => unlock();
+		// After the hero's intro, so the stall doesn't land in it.
+		const prepareTimer = setTimeout(
+			() => (window.requestIdleCallback ?? setTimeout)(prepare),
+			2500
+		);
+		const unlockAudio = () => {
+			clearTimeout(prepareTimer);
+			unlock();
+		};
 		window.addEventListener('pointerdown', unlockAudio, { once: true });
 		window.addEventListener('keydown', unlockAudio, { once: true });
 
@@ -213,6 +221,7 @@
 		onDestroy(() => {
 			window.removeEventListener('mousemove', moveHandler);
 			mo.disconnect();
+			clearTimeout(prepareTimer);
 			cancelAnimationFrame(animationFrame);
 		});
 	});

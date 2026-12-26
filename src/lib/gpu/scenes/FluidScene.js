@@ -54,6 +54,9 @@ const PREMULTIPLIED_BLEND = {
 	alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
 };
 
+// Seconds after the last movement. Dye fades 4x per second, velocity slower.
+const IDLE_AFTER_S = 10;
+
 export class FluidScene {
 	constructor({ engine, seed = Date.now() }) {
 		this.engine = engine;
@@ -117,7 +120,9 @@ export class FluidScene {
 		this.unsubscribeResize = engine.onResize(() => this.resizeSim());
 
 		this.lastTime = performance.now();
+		this.idleTime = 0;
 		this.unsubscribe = engine.onFrame(() => this.update());
+		this.unsubBusy = engine.busyWhile(() => this.idleTime < IDLE_AFTER_S);
 	}
 
 	// Owns the resize+rebridge invariant: after sim.resize() destroys the old
@@ -126,6 +131,7 @@ export class FluidScene {
 	// always be called together, never separately.
 	resizeSim() {
 		if (this.destroyed) return;
+		this.idleTime = 0; // the new targets are empty
 		this.sim.resize();
 		this.curtainsTexture.copyGPUTexture(this.sim.output.texture);
 	}
@@ -133,13 +139,15 @@ export class FluidScene {
 	setProgress(p) {
 		if (p === this.progress) return;
 		this.progress = p;
+		this.idleTime = 0;
 		this.grading = gradingFromProgress(p);
 	}
 
 	update() {
 		if (this.engine.hidden) return;
 		const now = performance.now();
-		const dt = Math.min((now - this.lastTime) / 1000, 0.016666); // WebGLFluid.js:1149-1155
+		const elapsed = (now - this.lastTime) / 1000;
+		const dt = Math.min(elapsed, 0.016666); // WebGLFluid.js:1149-1155
 		this.lastTime = now;
 
 		const beforeTimer = this.sim.colorUpdateTimer;
@@ -148,6 +156,11 @@ export class FluidScene {
 			// timer wrapped → refresh pointer colors (WebGLFluid.js:1168-1180)
 			for (const p of this.engine.input.pointers) p.color = this.sim.generateColor();
 		}
+
+		// Nothing left to simulate once the trails have faded.
+		if (this.engine.input.pointers.some((p) => p.moved)) this.idleTime = 0;
+		else this.idleTime += Math.min(elapsed, 0.1); // time spent hidden or stopped doesn't count
+		if (this.idleTime >= IDLE_AFTER_S) return;
 
 		this.sim.applyPointers(this.engine.input.pointers);
 
@@ -162,6 +175,7 @@ export class FluidScene {
 		// Unsubscribe from the engine's resize fan-out (see constructor comment).
 		this.unsubscribeResize();
 		this.unsubscribe();
+		this.unsubBusy();
 		this.plane.remove();
 		this.sim.destroy();
 	}

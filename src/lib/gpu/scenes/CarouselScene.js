@@ -80,7 +80,8 @@
 //      the ring renders as visible video, not a backface-culled dark ring.
 //      No 180°-flip correction needed.
 //
-// 4. `visible` setter fully skips per-frame work when `false` — confirmed at
+// 4. `visible` setter skips the DRAW when `false`, though not onBeforeRender(), which
+//    still re-imports video textures (see createTeaserSource) — confirmed at
 //    dist/esm/core/meshes/mixins/MeshBaseMixin.mjs:497
 //    (`if (!this.renderer.ready || !this.ready || !this.visible) return;`,
 //    guarding `onRenderPass`) and :545 (same guard, `onBeforeRenderPass`).
@@ -365,6 +366,7 @@ export class CarouselScene {
 		this.syncPlanes();
 
 		this.unsubFrame = engine.onFrame(() => this.update());
+		this.unsubBusy = engine.busyWhile(() => this.active);
 
 		// The carousel is several screens down the page (3 on a phone, 4 on desktop):
 		// download its videos once it is 1.5 screens away, not on page load.
@@ -409,7 +411,15 @@ export class CarouselScene {
 			name: 'videoTexture'
 		});
 
-		const source = { teaser, index, texture, sampler, loaded: false, playing: false };
+		const source = {
+			teaser,
+			index,
+			texture,
+			sampler,
+			loaded: false,
+			playing: false,
+			inView: true
+		};
 
 		// [VERIFY-API #2] Registered before loadVideo() so the synchronous
 		// already-ready path still fires it. Callback receives the real
@@ -438,6 +448,12 @@ export class CarouselScene {
 		video.setAttribute('playsinline', '');
 		video.src = teaser.teaserUrl;
 		texture.useVideo(video);
+		// gpu-curtains re-imports the video frame every frame, even for planes with
+		// visible = false. Skip it while no plane of this teaser can be seen.
+		const update = texture.update.bind(texture);
+		texture.update = () => {
+			if (source.inView || !texture.sourcesUploaded) update();
+		};
 		return source;
 	}
 
@@ -657,6 +673,11 @@ export class CarouselScene {
 		const geo = computeQuadGeometry(this.params);
 		const p = this.params;
 		const floorY = this.ringCenter.y - geo.videoHalfY - p.floorGap;
+		// Widest angle a plane can reach from its centre: glow, hover and slide-in included.
+		const reach = geo.quadHalfX * HOVER_SCALE + p.entranceSlide;
+		const marginDeg = Math.asin(Math.min(1, reach / baseRadius)) / DEG + 2;
+		const inView = this.active ? this.teasersInView(marginDeg) : null;
+		for (const source of this.teasers) source.inView = !!inView?.has(source.index);
 		for (const item of this.items) {
 			// `n` rather than the item's own captured `count`, so the angular
 			// spacing and the radius above are always derived from the same
@@ -711,7 +732,8 @@ export class CarouselScene {
 			// this runs every frame via update(), so a hardcoded true here would
 			// fight setActive(false)'s own `mesh.visible = false` on the very
 			// next frame.
-			const visible = this.active && !this._suppressed.has(item.teaserIndex);
+			const visible =
+				this.teasers[item.teaserIndex].inView && !this._suppressed.has(item.teaserIndex);
 			const poses = [
 				[item.mesh, pose],
 				[item.mirror, mirrorPose(pose, floorY)]
@@ -939,6 +961,7 @@ export class CarouselScene {
 	setActive(isActive) {
 		if (this.active === isActive) return;
 		this.active = isActive;
+		this.engine.wake();
 		// Leaving the pinned window: proactively clear any hover state. The
 		// pointer may not move again for a while, so we can't rely on the next
 		// handlePointerMove to notice the section went inactive — the hovered
@@ -970,8 +993,8 @@ export class CarouselScene {
 			});
 		}
 		for (const item of this.items) {
-			// [VERIFY-API #4] `visible` fully skips per-frame work when false —
-			// see header note #4. layout() also re-applies this every frame off
+			// `visible` skips the draw, not the video import (see createTeaserSource).
+			// layout() also re-applies this every frame off
 			// `this.active` so a mid-transition frame can't desync mesh
 			// visibility from the active flag.
 			item.mesh.visible = isActive;
@@ -1014,7 +1037,7 @@ export class CarouselScene {
 		}
 	}
 
-	teasersInView() {
+	teasersInView(marginDeg) {
 		const camera = this.engine.curtains.renderer.camera;
 		const bounds = this.engine.curtains.renderer.boundingRect;
 		const aspect = bounds?.height > 0 ? bounds.width / bounds.height : 0;
@@ -1023,7 +1046,8 @@ export class CarouselScene {
 			teaserCount: this.teasers.length,
 			rotation: this.ring.s,
 			fovDeg: camera.fov,
-			aspect
+			aspect,
+			marginDeg
 		});
 	}
 
@@ -1068,6 +1092,7 @@ export class CarouselScene {
 	destroy() {
 		this.destroyed = true;
 		this.unsubFrame();
+		this.unsubBusy();
 		this.unsubResize?.();
 		this._nearby.disconnect();
 		window.removeEventListener('pointermove', this._onPointerMove);
@@ -1093,23 +1118,12 @@ export class CarouselScene {
 			source.playing = false;
 		}
 		for (const item of this.items) {
-			// `remove()` releases the texture too — it runs removeFromScene(true)
-			// (unregistering the mesh from renderer.meshes) and then the mesh's
-			// own destroy chain, whose material.destroy() -> destroyTextures()
-			// destroys any texture the renderer no longer holds a reference to
-			// (Material.mjs:396-400, GPURenderer.mjs:725-728). An explicit
-			// texture.destroy() after this is therefore redundant; it used to be
-			// here and was a no-op only by luck, because Texture.destroy() nulls
-			// its own GPUTexture and tolerates a second call (Texture.mjs:258-262).
-			// Left in, it implies these textures need manual release — the
-			// mistaken model behind a real leak in Phase 2.
-			//
-			// Shared textures make the ORDER matter here in a way it did not when
-			// each plane owned its own: every plane must go before any texture can
-			// be considered unreferenced, which is exactly what this loop does.
 			item.mesh.remove();
 			item.mirror.remove();
 		}
+		// Once every plane is gone. The planes don't release textures they share, and the
+		// renderer's list of them would keep this scene and its videos in memory.
+		for (const source of this.teasers) source.texture.destroy();
 		this.items = [];
 		this.meshes = [];
 		this.planeCount = 0;

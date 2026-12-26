@@ -527,6 +527,7 @@ import {
 } from 'gpu-curtains';
 import { bakeLogoImage } from '../particles/bakeLogo.js';
 import { sampleVolumeSpawn } from '../particles/volume.js';
+import VolumeWorker from '../particles/volume.worker.js?worker';
 import { mulberry32 } from '../utils/rng.js';
 import { prefersReducedMotion } from '../../efx/reducedMotion.js';
 import { createBudgetGuard } from '../particles/budgetGuard.js';
@@ -595,13 +596,48 @@ struct VSOutput {
 
 const rgb = (c) => [c.r, c.g, c.b];
 
+// Baked into the grains at spawn. keyDir is upper-left-front.
+const FORM = { depth: 0.24, bevel: 0.1, keyDir: [-0.5, 0.7, 0.6] };
+
+// Sampling the grains takes 150 ms on a laptop and 700 ms on a phone, so it runs in a
+// worker, once per page session: coming back to the homepage reuses the result.
+let spawnPromise = null;
+function loadSpawn(options, seed) {
+	spawnPromise ??= bakeLogoImage({ maskUrl: null })
+		.then(
+			(imageData) =>
+				new Promise((resolve) => {
+					const worker = new VolumeWorker();
+					worker.onmessage = ({ data }) => {
+						worker.terminate();
+						resolve(data);
+					};
+					worker.onerror = (err) => {
+						console.warn(
+							'[particles] spawn worker failed, sampling on the main thread',
+							err.message
+						);
+						worker.terminate();
+						resolve(sampleVolumeSpawn(imageData, { ...options, rng: mulberry32(seed) }));
+					};
+					worker.postMessage({ imageData, seed, options });
+				})
+		)
+		.catch((err) => {
+			spawnPromise = null; // let the next visit retry
+			throw err;
+		});
+	return spawnPromise;
+}
+
 export class LogoParticlesScene {
 	static async create({ engine, element, fluidScene = null, seed = Date.now(), onGuardKill }) {
-		const imageData = await bakeLogoImage({ maskUrl: null });
-		return new LogoParticlesScene({ engine, element, fluidScene, seed, imageData, onGuardKill });
+		const count = resolveParticleCount(engine.quality.tier === 'mobile' ? 60000 : 100000);
+		const spawn = await loadSpawn({ count, ...FORM }, seed);
+		return new LogoParticlesScene({ engine, element, fluidScene, seed, spawn, count, onGuardKill });
 	}
 
-	constructor({ engine, element, fluidScene, seed, imageData, onGuardKill }) {
+	constructor({ engine, element, fluidScene, seed, spawn, count, onGuardKill }) {
 		this.engine = engine;
 		this.element = element;
 		this.fluidScene = fluidScene;
@@ -611,9 +647,8 @@ export class LogoParticlesScene {
 		this.guard = createBudgetGuard();
 
 		const isMobile = engine.quality.tier === 'mobile';
-		const defaultCount = isMobile ? 60000 : 100000;
 		this.params = {
-			count: resolveParticleCount(defaultCount),
+			count,
 			opacity: 1,
 			color: { r: 51 / 255, g: 197 / 255, b: 243 / 255 }, // logo.svg fill #33C5F3
 			// Sim — one world unit == one logo-box height, the same unit the 2D
@@ -640,8 +675,8 @@ export class LogoParticlesScene {
 			spinGain: 6.0,
 			spinDecay: 1.5,
 			// Form (depth/bevel construction-time only: baked at spawn)
-			depth: 0.24,
-			bevel: 0.1,
+			depth: FORM.depth,
+			bevel: FORM.bevel,
 			// Bead radius (box heights): 1 unit ~735 CSS px on a 1456x835
 			// viewport at 88dvh, so a ~2.2 px bead; x0.7-1.3 per grain.
 			grainSize: 0.0015,
@@ -658,7 +693,7 @@ export class LogoParticlesScene {
 			twinkleShare: 0.03,
 			glintGain: 2.0,
 			rimColor: { r: 0.55, g: 0.8, b: 1.0 },
-			keyDir: [-0.5, 0.7, 0.6], // upper-left-front; self-shadow is baked for this at spawn
+			keyDir: [...FORM.keyDir], // self-shadow is baked for this at spawn
 			fogDensity: 0.12,
 			// Floor
 			floorGloss: 0.55,
@@ -702,15 +737,8 @@ export class LogoParticlesScene {
 				: null;
 		this.params.qualityLevel = override ?? this.qualityGovernor.level;
 
-		const count = this.params.count;
-		const rng = mulberry32(seed);
-		const spawn = sampleVolumeSpawn(imageData, {
-			count,
-			depth: this.params.depth,
-			bevel: this.params.bevel,
-			keyDir: this.params.keyDir,
-			rng
-		});
+		// Not the spawn's own sequence, which would line the scatter up with the grains.
+		const rng = mulberry32(seed + 1);
 		const homeArr = new Float32Array(count * 4);
 		for (let i = 0; i < count; i++) {
 			homeArr[i * 4] = spawn.pos[i * 4];
@@ -896,6 +924,7 @@ export class LogoParticlesScene {
 		});
 
 		this.unsubFrame = engine.onFrame(() => this.update());
+		this.unsubBusy = engine.busyWhile(() => this.compositePlane.visible);
 	}
 
 	// Render targets at the capped render scale (heroQuality.js postSize); the
@@ -959,7 +988,8 @@ export class LogoParticlesScene {
 		if (this.destroyed || this.engine.hidden) return;
 
 		const now = performance.now();
-		const rawFrameMs = now - this._lastFrameTime;
+		// Time the render loop spent stopped is not a slow frame.
+		const rawFrameMs = now - Math.max(this._lastFrameTime, this.engine.resumedAt);
 		const dt = Math.min(rawFrameMs / 1000, 0.033);
 		this._lastFrameTime = now;
 		this._simTime += dt;
@@ -1225,6 +1255,7 @@ export class LogoParticlesScene {
 	destroy() {
 		this.destroyed = true;
 		this.unsubFrame();
+		this.unsubBusy();
 		this.unsubResize?.();
 		// Unregister gpu-curtains wrappers explicitly (autoDestroy: false wrappers
 		// are never removed on their own — see the final-review note in history).

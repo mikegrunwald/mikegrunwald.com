@@ -22,6 +22,12 @@ export async function unlock() {
 	unlocked = true;
 }
 
+// Creating the AudioContext blocks the main thread for 100+ ms. Doing it while the page
+// is idle keeps that out of the first click, where unlock() then only resumes it.
+export function prepare() {
+	ensureReady().catch(() => {});
+}
+
 // Fire-and-forget. Reads live config so panel edits take effect on the next call.
 export function play(name) {
 	if (!shouldPlay(name, { muted: soundConfig.muted, unlocked })) return;
