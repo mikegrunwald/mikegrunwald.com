@@ -3,7 +3,7 @@ import { COMMON_WGSL } from './common.wgsl.js';
 
 // Lit beads. Each grain is a camera-facing disc, swept into a capsule along
 // its screen motion this frame (slow beads stay round), opaque and
-// depth-tested with a ~1 px coverage edge. vsMirror/fsMirror draw the same
+// depth-tested with a 4x MSAA edge. vsMirror/fsMirror draw the same
 // beads reflected across the floor for the planar reflection target.
 // Lighting treats the logo as one form: particles[i].normal is the bevel's
 // form normal and attribs[i] the baked ao/shadow/depthFrac (volume.js); the
@@ -33,6 +33,9 @@ struct VSOut {
   @location(8) @interpolate(flat) sweep: vec4f, // axis in (camRight, camUp), half-length in radii, fade
   @location(9) @interpolate(flat) center: vec4f, // bead centre (world), spin
 };
+
+// Smallest mean bead radius in target px: below this a disc can't look round.
+const MIN_RADIUS_PX = 1.75;
 
 fn hidden() -> VSOut {
   var o: VSOut;
@@ -65,7 +68,6 @@ fn bead(ii: u32, vi: u32, viewProj: mat4x4f, flip: vec3f) -> VSOut {
   // screen-filling disc if one ever gets there.
   if (clipC.w < 0.3) { return hidden(); }
   let seed = p.pos.w;
-  let r = u.grainSize * p.normal.w;
   let R = u.camRight;
   let U = u.camUp;
 
@@ -74,6 +76,9 @@ fn bead(ii: u32, vi: u32, viewProj: mat4x4f, flip: vec3f) -> VSOut {
   // camRight/camUp (same map for the mirror pass, see flip above).
   let cR = (u.viewProj * vec4f(R, 0.0)).xy;
   let cU = (u.viewProj * vec4f(U, 0.0)).xy;
+  let pxPerWorld = 0.5 * u.targetSize.y * length(cU) / clipC.w;
+  let size = max(u.grainSize, MIN_RADIUS_PX / pxPerWorld);
+  let r = size * p.normal.w;
   let det = cR.x * cU.y - cR.y * cU.x;
   let prev = viewProj * vec4f(C - p.vel.xyz * u.frameDt, 1.0);
   var ax = vec2f(1.0, 0.0);
@@ -84,7 +89,7 @@ fn bead(ii: u32, vi: u32, viewProj: mat4x4f, flip: vec3f) -> VSOut {
     let len = length(ab);
     // Half a radius of dead zone keeps drifting beads round; capped at 8.5
     // mean radii, ~10 CSS px at the default size on the logo plane.
-    let sweepLen = min(max(len - 0.5 * r, 0.0), 8.5 * u.grainSize);
+    let sweepLen = min(max(len - 0.5 * r, 0.0), 8.5 * size);
     if (finite3(vec3f(ab, len)) && sweepLen > 0.0) {
       ax = ab / len;
       halfLen = 0.5 * sweepLen / r;
@@ -139,8 +144,8 @@ fn vsMirror(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
 }
 
 // Nearest point on the capsule's core segment -> disc coords in radii.
-fn discCoord(in: VSOut) -> vec2f {
-  return vec2f(in.local.x - clamp(in.local.x, -in.sweep.z, in.sweep.z), in.local.y);
+fn capsuleDisc(local: vec2f, halfLen: f32) -> vec2f {
+  return vec2f(local.x - clamp(local.x, -halfLen, halfLen), local.y);
 }
 
 // Screen-space dither threshold (interleaved gradient noise).
@@ -226,24 +231,47 @@ fn shade(in: VSOut, N: vec3f) -> vec3f {
   return safe3(color);
 }
 
-// Opaque and depth-writing, no sorting: the ~1 px rim is a screen-door
-// (dithered discard against coverage), never partial alpha, so a rim drawn
-// first can't punch a see-through hole into a bead behind it.
-@fragment
-fn fsMain(in: VSOut) -> @location(0) vec4f {
-  let q = discCoord(in);
-  let cov = coverage(q);
-  // Below the floor is never drawn (compute lands beads on it; safety).
-  if (cov <= ign(in.position.xy) || in.world.y < u.floorY) { discard; }
-  return vec4f(shade(in, beadNormal(in, q)) * u.opacity, u.opacity);
+// Which of the pixel's 4 MSAA samples the capsule covers (the standard 4x
+// sample positions); call before any discard (derivatives).
+fn sampleCoverage(in: VSOut) -> u32 {
+  let dx = dpdx(in.local);
+  let dy = dpdy(in.local);
+  var offsets = array<vec2f, 4>(
+    vec2f(-0.125, -0.375), vec2f(0.375, -0.125), vec2f(-0.375, 0.125), vec2f(0.125, 0.375)
+  );
+  var mask = 0u;
+  for (var i = 0u; i < 4u; i++) {
+    let q = capsuleDisc(in.local + dx * offsets[i].x + dy * offsets[i].y, in.sweep.z);
+    if (dot(q, q) < 1.0) { mask |= 1u << i; }
+  }
+  return mask;
 }
 
+struct GrainOut {
+  @location(0) color: vec4f,
+  @builtin(sample_mask) mask: u32,
+};
+
+// Opaque and depth-writing, no sorting: the rim is smoothed by per-sample
+// coverage, never partial alpha, so a rim drawn first can't punch a
+// see-through hole into a bead behind it.
+@fragment
+fn fsMain(in: VSOut) -> GrainOut {
+  let mask = sampleCoverage(in);
+  // Below the floor is never drawn (compute lands beads on it; safety).
+  if (mask == 0u || in.world.y < u.floorY) { discard; }
+  let q = capsuleDisc(in.local, in.sweep.z);
+  return GrainOut(vec4f(shade(in, beadNormal(in, q)) * u.opacity, u.opacity), mask);
+}
+
+// The reflection target has one sample and is blurred by the floor, so its
+// ~1 px rim is a screen-door (dithered discard against coverage).
 // shortcut: mirror grains reuse the real camera's view vector for shading,
 // so the reflection shows the camera-facing lighting; fine under a rough
 // floor, revisit if the floor becomes a sharp mirror.
 @fragment
 fn fsMirror(in: VSOut) -> @location(0) vec4f {
-  let q = discCoord(in);
+  let q = capsuleDisc(in.local, in.sweep.z);
   let cov = coverage(q);
   if (cov <= ign(in.position.xy) || in.world.y < u.floorY) { discard; }
   // Reflection dies out with the bead's height above the floor (rgb and

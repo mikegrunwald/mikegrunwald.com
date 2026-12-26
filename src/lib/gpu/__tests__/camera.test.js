@@ -7,7 +7,8 @@ import {
 	isUsableRect,
 	isRectOnScreen,
 	fitCamera,
-	projectToCss
+	projectToCss,
+	scatterPoint
 } from '../particles/camera.js';
 
 const ASPECT = 1.153594844873037;
@@ -154,5 +155,41 @@ describe('perspective', () => {
 		const depth = (z) => (P[10] * z + P[14]) / -z;
 		expect(depth(-0.1)).toBeCloseTo(0, 6);
 		expect(depth(-50)).toBeCloseTo(1, 6);
+	});
+});
+
+describe('scatterPoint', () => {
+	it.each([
+		['phone', 412, 770, 343],
+		['tablet', 820, 1100, 682],
+		['desktop', 1440, 820, 722],
+		['ultrawide', 3440, 1000, 880]
+	])('fills every part of a %s screen, above the floor', (_name, width, height, boxH) => {
+		const view = { width, height };
+		const boxW = boxH * ASPECT;
+		const box = { left: (width - boxW) / 2, top: (height - boxH) / 2, width: boxW, height: boxH };
+		const cam = fitCamera({
+			rect: box,
+			canvas: view,
+			fovY: 30 * DEG,
+			halfDepth: 0.12,
+			pitch: 6 * DEG
+		});
+		const yMin = -0.4;
+		const cells = new Array(64).fill(0); // 8x8 screen grid
+		let seed = 1;
+		const rng = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+		for (let i = 0; i < 20000; i++) {
+			const p = scatterPoint(cam, width / height, yMin, 1.3, rng);
+			expect(p[1]).toBeGreaterThanOrEqual(yMin - 1e-6);
+			const { x, y, w } = projectToCss(cam.viewProj, p, view);
+			expect(w).toBeGreaterThan(0.3); // the grain shader hides anything nearer
+			const cx = Math.floor((x / width) * 8);
+			const cy = Math.floor((y / height) * 8);
+			if (cx >= 0 && cx < 8 && cy >= 0 && cy < 8) cells[cy * 8 + cx]++;
+		}
+		const mean = 20000 / (1.3 * 1.3 * 64);
+		expect(Math.min(...cells)).toBeGreaterThan(mean * 0.7);
+		expect(Math.max(...cells)).toBeLessThan(mean * 1.3);
 	});
 });

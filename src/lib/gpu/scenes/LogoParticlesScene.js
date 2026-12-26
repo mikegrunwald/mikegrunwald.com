@@ -540,7 +540,8 @@ import {
 	isRectOnScreen,
 	mirrorY,
 	multiply,
-	projectToCss
+	projectToCss,
+	scatterPoint
 } from '../particles/camera.js';
 import { packFrame, FRAME_UNIFORM_FLOATS } from '../particles/frameUniforms.js';
 import {
@@ -680,7 +681,7 @@ export class LogoParticlesScene {
 			// Bead radius (box heights): 1 unit ~735 CSS px on a 1456x835
 			// viewport at 88dvh, so a ~2.2 px bead; x0.7-1.3 per grain.
 			grainSize: 0.0015,
-			beadiness: 0.35, // shading normal: form normal -> bead sphere normal
+			beadiness: 0.6, // shading normal: form normal -> bead sphere normal
 			// Material (linear HDR; defaults put the lit plateau near #33C5F3
 			// after AgX at exposure/saturation below)
 			keyIntensity: 3.0,
@@ -757,13 +758,14 @@ export class LogoParticlesScene {
 		this._spawnPos = spawn.pos;
 		this._homeArr = homeArr;
 		this._normalArr = spawn.normal;
-		const startPos = this.introDone ? spawn.pos : this.scatterPositions(rng);
 		// floorY/clamp need no depth term: the bevel keeps the xy outline and
 		// the clamp box is far beyond the ±depth/2 body.
 		this.halfDepth = this.params.depth / 2;
-		// Generous box around the logo for the defensive position clamp only;
-		// the per-grain range limit (home ± 1 box height, 0.6 in z) binds first.
-		this.clampExtent = [this.logoHalfWidth + 2, 1.5, 2.5];
+		const startPos = this.introDone ? spawn.pos : this.scatterPositions(rng);
+		// Defensive position clamp only: must stay beyond the intro scatter on any
+		// aspect ratio. The per-grain range limit (home ± 1 box height, 0.6 in z)
+		// binds first.
+		this.clampExtent = [20, 20, 20];
 
 		// Verified 2026-12-11: four array<vec4f> fields interleave to 64 B
 		// (struct Particles { pos, vel, home, normal: vec4f }).
@@ -946,25 +948,29 @@ export class LogoParticlesScene {
 		this.resizeRenderer();
 	}
 
-	// Scattered intro start: grains spread over the visible view in depth,
-	// above the floor; seeds (w) are kept from the spawn.
+	// Scattered intro start: grains spread over the whole visible view, above
+	// the floor; seeds (w) are kept from the spawn. The logo box is taken as
+	// centred in the view (it is at scroll 0), so the scatter scrolls with it.
 	scatterPositions(rng) {
-		// shortcut: view extent approximated from the box-fit camera at rest
-		// (box = 88% of the viewport height); good enough for a scatter.
-		const spread = this.params.introSpread;
-		const halfH0 = 0.5 / 0.88;
-		const camDist = halfH0 / Math.tan((this.params.fov * DEG) / 2);
-		const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
-		const yMin = this.floorY + 0.01;
+		const { width, height } = this.element.getBoundingClientRect();
+		const canvas = this.engine.input.getSize();
+		const cam = fitCamera({
+			rect: {
+				left: (canvas.width - width) / 2,
+				top: (canvas.height - height) / 2,
+				width,
+				height
+			},
+			canvas,
+			fovY: this.params.fov * DEG,
+			halfDepth: this.halfDepth,
+			pitch: this.params.pitch * DEG
+		});
 		const out = new Float32Array(this._spawnPos);
-		for (let i = 0; i < out.length / 4; i++) {
-			const z = -1.2 + rng() * 1.7;
-			const halfH = (halfH0 * (camDist - z)) / camDist;
-			out[i * 4] = (rng() * 2 - 1) * halfH * aspect * spread;
-			// Uniform above the floor (clamping would pile grains in a band on it).
-			out[i * 4 + 1] = yMin + rng() * Math.max(halfH * spread - yMin, 0);
-			out[i * 4 + 2] = z;
-		}
+		if (!cam) return out; // unusable rect: start home
+		const aspect = canvas.width / canvas.height;
+		for (let i = 0; i < out.length; i += 4)
+			out.set(scatterPoint(cam, aspect, this.floorY + 0.01, this.params.introSpread, rng), i);
 		return out;
 	}
 
@@ -1076,6 +1082,7 @@ export class LogoParticlesScene {
 		if (!cam) return; // unusable rect (detached/zero-size): skip this frame; fluid keeps running.
 		this.camera = { ...cam, canvas };
 
+		let g = 1; // intro gather, 0 scattered -> 1 gathered
 		if (!this.suspended) {
 			const sim = this.computePass.uniforms.sim;
 			const p = this.params;
@@ -1084,7 +1091,6 @@ export class LogoParticlesScene {
 			// Gather intro: g eases 0 -> 1 after a short hold; the spring ramps in
 			// with it, the range limit shrinks from the whole view to normal, and
 			// extra curl keeps the scattered grains drifting until they're pulled.
-			let g = 1;
 			if (!this.introDone) {
 				this.introStart ??= this._simTime;
 				const t = (this._simTime - this.introStart - p.introHold) / Math.max(p.introDuration, 0.01);
@@ -1202,7 +1208,7 @@ export class LogoParticlesScene {
 				halfWidth: this.logoHalfWidth,
 				halfDepth: this.halfDepth,
 				focusOffset: p.focusOffset,
-				aperture: quality.dof ? p.aperture : 0,
+				aperture: quality.dof ? p.aperture * g : 0, // scattered grains stay sharp
 				tanHalfFov: cam.tanHalfFov,
 				pixelRatio: rh / ch // target px per CSS px: max CoC stays 8 CSS px
 			}

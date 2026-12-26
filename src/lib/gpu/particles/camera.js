@@ -123,6 +123,20 @@ export function fitCamera({
 	return { viewProj: multiply(proj, view), eye, right, up, forward, tanHalfFov, distance };
 }
 
+// Random world point that lands uniformly on the screen (NDC ±spread) for a
+// camera with no lens shift. Depth is around the logo; where that would sink
+// under the floor (yMin) the point slides up its view ray, toward the camera.
+export function scatterPoint(cam, aspect, yMin, spread, rng) {
+	const { eye, right, up, forward, tanHalfFov, distance } = cam;
+	const sx = (rng() * 2 - 1) * spread * tanHalfFov * aspect;
+	const sy = (rng() * 2 - 1) * spread * tanHalfFov;
+	const ray = [0, 1, 2].map((i) => forward[i] + right[i] * sx + up[i] * sy);
+	let depth = distance - 0.5 + rng() * 1.7;
+	const jitter = 0.7 + rng() * 0.3; // off the floor, so they don't pile on it
+	if (eye[1] + ray[1] * depth < yMin) depth = ((yMin - eye[1]) / ray[1]) * jitter;
+	return [0, 1, 2].map((i) => eye[i] + ray[i] * depth);
+}
+
 export function projectToCss(viewProj, p, canvas) {
 	const m = viewProj;
 	const [x, y, z] = p;

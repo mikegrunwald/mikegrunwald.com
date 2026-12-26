@@ -6,7 +6,7 @@ import { DOF_TILE } from '../lens.js';
 // back is in the finish pass (finish.wgsl.js), so there is no full-res
 // composite target. All CoC values are in target px.
 //   coc    (half res, rg16float): r = signed CoC (near < 0 < far) of the
-//          SHARPEST of the texel's 2x2 target pixels, so a texel touching the
+//          SHARPEST of the texel's 2x2 target pixels (all 4 MSAA samples), so a texel touching the
 //          in-focus logo is a sharp tap and its colour never enters the blur
 //          (no halo of the crisp logo onto the transparent background).
 //          g = |r| only where the 2x2 has colour (alpha) and is blurry: the
@@ -70,7 +70,7 @@ const TILE = ${DOF_TILE};
 export const DOF_COC_FRAG = /* wgsl */ `
 ${DOF_COMMON}
 @group(0) @binding(1) var sceneTex: texture_2d<f32>;
-@group(0) @binding(2) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var depthTex: texture_depth_multisampled_2d;
 @group(0) @binding(3) var linearSampler: sampler;
 
 @fragment
@@ -79,9 +79,11 @@ fn fsMain(in: VSOut) -> @location(0) vec4f {
   let base = vec2i(in.position.xy) * 2;
   var s = 1e9;
   for (var k = 0; k < 4; k++) {
-    let z = linearZ(textureLoad(depthTex, min(base + vec2i(k & 1, k >> 1), hi), 0));
-    let c = select(-1.0, 1.0, z > uniforms.focus) * cocAt(z);
-    if (abs(c) < abs(s)) { s = c; }
+    for (var i = 0; i < 4; i++) {
+      let z = linearZ(textureLoad(depthTex, min(base + vec2i(k & 1, k >> 1), hi), i));
+      let c = select(-1.0, 1.0, z > uniforms.focus) * cocAt(z);
+      if (abs(c) < abs(s)) { s = c; }
+    }
   }
   // vUv sits on the 2x2 block's shared corner: one bilinear tap = its box.
   let a = textureSampleLevel(sceneTex, linearSampler, in.vUv, 0.0).a;

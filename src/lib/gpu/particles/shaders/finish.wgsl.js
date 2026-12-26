@@ -44,7 +44,7 @@ struct Uniforms {
 ${
 	dof
 		? `@group(0) @binding(4) var dofTex: texture_2d<f32>;
-@group(0) @binding(5) var depthTex: texture_depth_2d;
+@group(0) @binding(5) var depthTex: texture_depth_multisampled_2d;
 @group(0) @binding(6) var linearSampler: sampler;
 ${COMMON_WGSL}
 ${dofMath('uniforms.dof')}`
@@ -104,7 +104,10 @@ fn fsMain(in: VSOut) -> @location(0) vec4f {
 		dof
 			? `if (uniforms.dof.cocScale > 0.0) {
     let p = min(vec2i(in.position.xy), vec2i(textureDimensions(depthTex)) - vec2i(1));
-    dofW = smoothstep(SHARP, SHARP + 1.5, cocAt(linearZ(textureLoad(depthTex, p, 0))));
+    // Sharpest sample, like the CoC pass: a bead's partly covered rim stays crisp.
+    var coc = 1e9;
+    for (var i = 0; i < 4; i++) { coc = min(coc, cocAt(linearZ(textureLoad(depthTex, p, i)))); }
+    dofW = smoothstep(SHARP, SHARP + 1.5, coc);
   }`
 			: ''
 	}

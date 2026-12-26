@@ -1,7 +1,7 @@
 // Raw-WebGPU hero renderer (no gpu-curtains meshes — see Phase 2b).
 // Per frame, in the caller's encoder:
 //   1. reflection: mirrored grains -> reflection target (own depth)
-//   2. main: grains (opaque, depth write) then floor (blended, depth write
+//   2. main (4x MSAA): grains (opaque, depth write) then floor (blended, depth write
 //      for the DOF CoC; it draws last, so it occludes nothing)
 //   3. lens (desktop, bloom on, aperture > 0): half-res CoC, tile max, and a
 //      half-res DOF gather that skips tiles with nothing blurry (dof.wgsl.js)
@@ -31,24 +31,26 @@ const ADDITIVE = {
 	color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
 	alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }
 };
+const MSAA = 4; // main pass; the grain and DOF shaders assume 4 samples
 const CLEAR = { r: 0, g: 0, b: 0, a: 0 };
 
 export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true } = {}) {
 	const grainsModule = device.createShaderModule({ label: 'hero-grains', code: GRAINS_WGSL });
 	const floorModule = device.createShaderModule({ label: 'hero-floor', code: FLOOR_WGSL });
 
-	const pipeline = (label, module, vs, fs, depthWrite) =>
+	const pipeline = (label, module, vs, fs, count) =>
 		device.createRenderPipeline({
 			label,
 			layout: 'auto',
 			vertex: { module, entryPoint: vs },
 			fragment: { module, entryPoint: fs, targets: [{ format: COLOR, blend: PREMULTIPLIED }] },
 			primitive: { topology: 'triangle-list', cullMode: 'none' },
-			depthStencil: { format: DEPTH, depthWriteEnabled: depthWrite, depthCompare: 'less' }
+			depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+			multisample: { count }
 		});
-	const grains = pipeline('hero-grains', grainsModule, 'vsMain', 'fsMain', true);
-	const mirror = pipeline('hero-grains-mirror', grainsModule, 'vsMirror', 'fsMirror', true);
-	const floor = pipeline('hero-floor', floorModule, 'vsFloor', 'fsFloor', true);
+	const grains = pipeline('hero-grains', grainsModule, 'vsMain', 'fsMain', MSAA);
+	const mirror = pipeline('hero-grains-mirror', grainsModule, 'vsMirror', 'fsMirror', 1);
+	const floor = pipeline('hero-floor', floorModule, 'vsFloor', 'fsFloor', MSAA);
 
 	const frameBuffer = device.createBuffer({
 		label: 'hero-frame',
@@ -126,13 +128,20 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 	let t = null;
 	let cache = null;
 
-	const depthTexture = (w, h, label, usage = GPUTextureUsage.RENDER_ATTACHMENT) =>
-		device.createTexture({ label, size: { width: w, height: h }, format: DEPTH, usage });
+	const attachment = (w, h, label, format, sampleCount, usage = 0) =>
+		device.createTexture({
+			label,
+			size: { width: w, height: h },
+			format,
+			sampleCount,
+			usage: GPUTextureUsage.RENDER_ATTACHMENT | usage
+		});
 
 	function destroyTargets() {
 		if (!t) return;
 		for (const target of [t.main, t.reflection, t.output, t.dofCoc, t.dofTile, t.dof, ...t.bloom])
 			target?.destroy();
+		t.mainColor.destroy();
 		t.mainDepth.destroy();
 		t.reflectionDepth.destroy();
 		t = null;
@@ -151,15 +160,11 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 			w,
 			h,
 			main: createTarget(device, w, h, COLOR, 'hero-main'),
-			// Sampled by the DOF passes (texture_depth_2d, textureLoad).
-			mainDepth: depthTexture(
-				w,
-				h,
-				'hero-main-depth',
-				GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
-			),
+			mainColor: attachment(w, h, 'hero-main-msaa', COLOR, MSAA), // resolves into main
+			// Read by the DOF passes (texture_depth_multisampled_2d, textureLoad).
+			mainDepth: attachment(w, h, 'hero-main-depth', DEPTH, MSAA, GPUTextureUsage.TEXTURE_BINDING),
 			reflection: createTarget(device, rw, rh, COLOR, 'hero-reflection'),
-			reflectionDepth: depthTexture(rw, rh, 'hero-reflection-depth'),
+			reflectionDepth: attachment(rw, rh, 'hero-reflection-depth', DEPTH, 1),
 			bloom: [0, 1, 2, 3].map((i) =>
 				createTarget(device, Math.max(1, bw >> i), Math.max(1, bh >> i), COLOR, `hero-bloom-${i}`)
 			),
@@ -173,6 +178,7 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 					}
 				: {})
 		};
+		t.mainColorView = t.mainColor.createView();
 		t.mainDepthView = t.mainDepth.createView();
 		t.reflectionDepthView = t.reflectionDepth.createView();
 		cache = null;
@@ -332,7 +338,13 @@ export function createHeroRenderer(device, { reflectionScale = 0.5, bloom = true
 		pass = encoder.beginRenderPass({
 			label: 'hero-main',
 			colorAttachments: [
-				{ view: t.main.view, loadOp: 'clear', storeOp: 'store', clearValue: CLEAR }
+				{
+					view: t.mainColorView,
+					resolveTarget: t.main.view,
+					loadOp: 'clear',
+					storeOp: 'discard',
+					clearValue: CLEAR
+				}
 			],
 			depthStencilAttachment: {
 				view: t.mainDepthView,
