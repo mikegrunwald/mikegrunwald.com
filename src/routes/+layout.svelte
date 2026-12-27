@@ -103,16 +103,17 @@
 	// would create a second source of truth that could disagree.
 	let homeScrollY = null;
 
-	// The in-flight zoom's payload from CarouselScene.handleClick, or null. Raw,
-	// because it holds a live <video>.
+	// The in-flight zoom's payload from CarouselScene.handleClick or a case-study
+	// card, or null. Raw, because it holds a live <video>.
 	let transition = $state.raw(null);
 	let menuHomeResetCleanup;
 
-	// Carousel click -> detail page, as one continuous video:
-	//   1. zoom the clicked teaser's live video over the still-running homepage
+	// Carousel or case-study card click -> detail page, as one continuous video:
+	//   1. zoom the clicked teaser's live video over the still-running page
 	//   2. only once it covers the screen, swap pages underneath it
 	//   3. ProjectHeader takes that same <video>, and the overlay lifts off it
 	// Nothing here is on a timer. A slow route just holds on the playing video.
+	setContext('project-transition', startTransition);
 	function startTransition(payload) {
 		if (transition) return;
 
@@ -120,7 +121,9 @@
 		// zoom/no-zoom branch so both are counted, once per navigation. The payload
 		// carries only the slug, so resolve the authored title for the event label.
 		const teaser = (page.data.teasers ?? []).find((t) => t.slug === payload.slug);
-		trackClick('featured_work_click', 'Featured Work', teaser?.title ?? payload.slug);
+		if (carouselScene) {
+			trackClick('featured_work_click', 'Featured Work', teaser?.title ?? payload.slug);
+		}
 
 		// Nowhere to start from, or nothing to show: navigate plainly. Not a
 		// readyState check, because that also dips each time the video loops.

@@ -4,7 +4,7 @@
 	import { coverRect } from '$lib/gpu/carousel/coverFit.js';
 	import { quadMatrix } from '$lib/gpu/carousel/homography.js';
 
-	// `sourceVideo` is the carousel's OWN <video>, already decoded and playing.
+	// `sourceVideo` is the clicked teaser's OWN <video>, already decoded and playing.
 	// It is painted into a canvas because it has to end up in the next page's
 	// header, and moving a <video> around the DOM pauses it.
 	//
@@ -70,15 +70,24 @@
 
 			const srcW = video.videoWidth;
 			const srcH = video.videoHeight;
-			if (srcW > 0 && srcH > 0) {
-				// The ring shows the whole frame; the header cover-crops it.
-				const c = coverRect({ srcW, srcH, dstW: w, dstH: h });
+			// readyState dips as the video loops, and drawImage then draws nothing:
+			// keep the last frame rather than shading it again.
+			if (video.readyState >= 2 && srcW > 0 && srcH > 0) {
+				// The ring shows the whole frame; the header cover-crops it. A card
+				// cover-crops too, so its crop follows the box and never squashes.
+				const c = coverRect({
+					srcW,
+					srcH,
+					dstW: start.cover ? lerp(from[1][0] - from[0][0], w, p) : w,
+					dstH: start.cover ? lerp(from[3][1] - from[0][1], h, p) : h
+				});
+				const s = start.cover ? c : { sx: 0, sy: 0, sw: srcW, sh: srcH };
 				ctx.drawImage(
 					video,
-					lerp(0, c.sx, p),
-					lerp(0, c.sy, p),
-					lerp(srcW, c.sw, p),
-					lerp(srcH, c.sh, p),
+					lerp(s.sx, c.sx, p),
+					lerp(s.sy, c.sy, p),
+					lerp(s.sw, c.sw, p),
+					lerp(s.sh, c.sh, p),
 					0,
 					0,
 					bw,

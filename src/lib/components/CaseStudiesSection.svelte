@@ -1,9 +1,49 @@
 <!-- src/lib/components/CaseStudiesSection.svelte -->
 <script>
+	import { getContext } from 'svelte';
 	import { spotlight } from '$lib/actions/spotlight.js';
 	import { playInView } from '$lib/actions/playInView.js';
 	import { revealInView } from '$lib/actions/revealInView.js';
 	let { caseStudies = [] } = $props();
+
+	// From the layout: zooms the card's own playing video into the detail page.
+	const startTransition = getContext('project-transition');
+
+	function handleClick(e, item) {
+		const video = e.currentTarget.querySelector('video');
+		if (!startTransition || !video) return;
+		if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+		e.preventDefault();
+
+		const frame = video.closest('.cs-card__frame');
+		// The rect includes the hover scale; offsetWidth/Height don't.
+		const { left, top, right, bottom } = frame.getBoundingClientRect();
+		const { offsetWidth: w, offsetHeight: h } = frame;
+		const radius = parseFloat(getComputedStyle(frame).borderTopLeftRadius) || 0;
+		video.play().catch(() => {});
+		startTransition({
+			href: item.href,
+			slug: item.slug,
+			video,
+			corners: [
+				[left, top],
+				[right, top],
+				[right, bottom],
+				[left, bottom]
+			],
+			// Matches .cs-card__frame's glow and gradient below.
+			look: {
+				radiusX: radius / w,
+				radiusY: radius / h,
+				glow: 16 / w,
+				glowAlpha: 1,
+				edge: 0.95,
+				mid: 0.666,
+				cover: true
+			}
+		});
+	}
 </script>
 
 <section class="case-studies" aria-label="Case Studies">
@@ -11,7 +51,13 @@
 	<ul class="case-studies__grid" use:spotlight>
 		{#each caseStudies as item, i (item.slug)}
 			<li class="case-studies__cell">
-				<a class="cs-card" href={item.href} data-spotlight-card use:revealInView={{ index: i }}>
+				<a
+					class="cs-card"
+					href={item.href}
+					data-spotlight-card
+					use:revealInView={{ index: i }}
+					onclick={(e) => handleClick(e, item)}
+				>
 					<!-- The frame (video + noise + shine + box-shadow) scales on hover; the
 					     label is left OUTSIDE it so it holds its size/position and the
 					     magnetic dot can still sit behind its text (a transform on the card
@@ -73,6 +119,8 @@
 		   would be clipped by it. The video + noise self-clip via border-radius. */
 		text-decoration: none;
 		border-radius: var(--border-radius);
+		/* Phones paint the tap highlight over the zooming video. */
+		-webkit-tap-highlight-color: transparent;
 	}
 	/* Everything but the label lives in the frame so it can scale as one unit on
 	   hover (video, noise, shine, glow) while the label — and the magnetic dot

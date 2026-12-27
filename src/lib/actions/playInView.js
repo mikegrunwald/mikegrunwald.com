@@ -1,3 +1,5 @@
+import { isTransitionActive } from '$lib/transitionSignal.js';
+
 // Teaser videos autoplay only while on screen — a grid of simultaneously
 // decoding videos is the cost this avoids. Under reduced motion the video stays
 // paused on its first frame (poster).
@@ -9,7 +11,8 @@ export function playInView(node) {
 	const io = new IntersectionObserver(
 		([entry]) => {
 			if (entry.isIntersecting) node.play?.().catch(() => {});
-			else node.pause?.();
+			// Mid-transition the clicked card's video is on screen in the overlay.
+			else if (!isTransitionActive()) node.pause?.();
 		},
 		{ threshold: 0.1 }
 	);
